@@ -120,7 +120,7 @@ public partial class CommunicatorTcpClient : IDisposable
             }
             catch (OperationCanceledException oce)
             {
-                this.logger.LogWarning(oce, "TrySendData: Timeout sending data");
+                this.logger.LogWarning("TrySendData: Timeout sending data");
                 lastException = oce;
 
                 uiCallback($"{Common.Resources.UI_strings.SendingData} {Common.Resources.UI_strings.Pause}");
@@ -216,7 +216,10 @@ public partial class CommunicatorTcpClient : IDisposable
                 {
                     received = await this.tcpClient.Client.ReceiveAsync(this.buffer, receiveCts.Token);
 
-                    this.logger.LogTrace($"Available {this.tcpClient.Client.Available} bytes.");
+                    if (this.tcpClient.Client.Available > 0)
+                    {
+                        this.logger.LogWarning($"Still available {this.tcpClient.Client.Available} bytes.");
+                    }
 
                     break;
                 }
@@ -242,7 +245,7 @@ public partial class CommunicatorTcpClient : IDisposable
                 }
                 catch (OperationCanceledException oce)
                 {
-                    this.logger.LogWarning(oce, "ReceiveData: Timeout waiting for data");
+                    this.logger.LogWarning("ReceiveData: Timeout waiting for data");
                     lastException = oce;
 
                     uiCallback($"{Common.Resources.UI_strings.GettingData} {Common.Resources.UI_strings.Pause}");
@@ -264,7 +267,7 @@ public partial class CommunicatorTcpClient : IDisposable
                 }
             }
 
-            this.logger.LogTrace("Received < {Received} bytes : {BytesArrayAsHex}, number of attempts: {Attempts}", received, Convert.ToHexString(this.buffer, 0, received), currentAttempt);
+            this.logger.LogTrace("Received {Received} bytes : {BytesArrayAsHex}, number of attempts: {Attempts}", received, Convert.ToHexString(this.buffer, 0, received), currentAttempt);
 
             return received;
         }
@@ -369,7 +372,7 @@ public partial class CommunicatorTcpClient : IDisposable
         }
         catch (OperationCanceledException oce)
         {
-            this.logger.LogWarning(oce, Resources.Strings.OPERATION_CANCELED);
+            this.logger.LogWarning(Resources.Strings.OPERATION_CANCELED);
 
             this.OnError?.Invoke(oce);
         }
@@ -487,7 +490,9 @@ public partial class CommunicatorTcpClient : IDisposable
 
         int receivedBytes = await this.SendRequestAndReceiveDataAsync(Resources.UI_strings.IsWritingNewDeviceConfiguration, packet);
 
-        if (receivedBytes >= 6)
+        this.logger.LogTrace($"WriteDeviceConfig: writted {packet.Count} bytes, received {receivedBytes} bytes.");
+
+        if (receivedBytes >= 8)
         {
             if (Utils.PacketOfBytes.CheckModbusFunctionAndCrc(this.buffer.AsSpan(0, receivedBytes), 0x10, this.logger) == ModbusRtuPacketStatus.Success)
             {
