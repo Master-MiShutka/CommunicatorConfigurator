@@ -149,7 +149,8 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                     this.netLevelCheckTimer?.Dispose();
                     this.communicatorTcpClient?.Close();
 
-                    this.cancellationTokenSource?.TryReset();
+                    this.cancellationTokenSource?.Dispose();
+                    this.cancellationTokenSource = null;
 
                     this.CheckingDevicesState = null;
 
@@ -326,6 +327,20 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
             }
         }
 
+        private async Task ReadDeviceConfigAsync(CommunicatorTcpClient client)
+        {
+            var config = await client.ReadConfig();
+
+            this.DeviceConfig = config.DeviceConfig;
+            this.DeviceRs485Config = config.SerialConfig;
+
+            this.NewDeviceConfig = this.DeviceConfig.CloneConfig();
+            this.NewRs485Config = this.DeviceRs485Config.CloneConfig();
+
+            this.logger.LogTrace($"NewDeviceConfig={this.NewDeviceConfig}");
+            this.logger.LogTrace($"NewRs485Config={this.NewRs485Config}");
+        }
+
         private async Task OnConnect(CommunicatorTcpClient client)
         {
             this.logger.LogTrace("MainViewModel : OnConnect");
@@ -361,16 +376,7 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                     await this.CheckNetworkModeAndLevelAsync();
 
                     // чтение конфигурации устройства
-                    var config = await client.ReadConfig();
-
-                    this.DeviceConfig = config.DeviceConfig;
-                    this.DeviceRs485Config = config.SerialConfig;
-
-                    this.NewDeviceConfig = this.DeviceConfig.CloneConfig();
-                    this.NewRs485Config = this.DeviceRs485Config.CloneConfig();
-
-                    this.logger.LogTrace($"NewDeviceConfig={this.NewDeviceConfig}");
-                    this.logger.LogTrace($"NewRs485Config={this.NewRs485Config}");
+                    await this.ReadDeviceConfigAsync(client);
 
                     this.logger.LogTrace("All device info readed.");
 
@@ -411,8 +417,6 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
             this.logger.LogTrace("connectingViewModel onError");
 
             this.logger.LogError(exception, Resources.Strings.ERROR_DATA_READING);
-
-            this.State = MainViewModelState.Ready;
 
             this.Dialog = null;
 
@@ -455,6 +459,8 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
                 this.ShowDialogMessage(message, detailedMessage);
             }
+
+            this.State = MainViewModelState.Ready;
         }
 
         private async Task<bool> GetDeviceInfoAsync(Device device, CancellationToken cancellationToken)
@@ -529,7 +535,11 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
             var (ipAddressIsValid, validationMessage) = Common.Utils.IPAddressValidator.Validate(this.Settings.IpAddress);
 
-            return isCancellationRequested == false && string.IsNullOrWhiteSpace(this.Settings.IpAddress) == false && ipAddressIsValid;
+            bool result = isCancellationRequested == false && string.IsNullOrWhiteSpace(this.Settings.IpAddress) == false && ipAddressIsValid;
+
+            System.Diagnostics.Debug.WriteLine($"*** CanConnect: {result}");
+
+            return result;
         }
 
         [RelayCommand(CanExecute = nameof(CanConnect))]
@@ -581,7 +591,7 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         }
 
         [RelayCommand(CanExecute = nameof(CanSaveDeviceConfig))]
-        private void SaveDeviceConfig()
+        private async Task SaveDeviceConfigAsync()
         {
             if (this.communicatorTcpClient == null)
             {
@@ -597,29 +607,23 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
             }
             else
             {
-                bool result = false;
+                bool result = await this.communicatorTcpClient.WriteDeviceConfig(this.newDeviceConfig, this.newRs485Config);
 
-                Task.Run(async () =>
+                // чтение конфигурации устройства
+                await this.ReadDeviceConfigAsync(this.communicatorTcpClient);
+
+                this.Dialog = null;
+
+                if (result)
                 {
-                    bool result = await this.communicatorTcpClient.WriteDeviceConfig(this.newDeviceConfig, this.newRs485Config);
-                })
-                    .ContinueWith(async t =>
-                    {
-                        this.Dialog = null;
-
-                        await Task.Delay(500);
-
-                        if (result)
-                        {
-                            this.logger.LogTrace(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
-                            this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
-                        }
-                        else
-                        {
-                            this.logger.LogTrace(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED);
-                            this.ShowDialogMessage(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED);
-                        }
-                    });
+                    this.logger.LogTrace(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
+                    this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
+                }
+                else
+                {
+                    this.logger.LogTrace(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED);
+                    this.ShowDialogMessage(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED);
+                }
             }
         }
 
