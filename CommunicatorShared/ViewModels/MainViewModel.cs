@@ -1,14 +1,18 @@
-namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
+﻿namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 {
     using System;
     using System.Collections.Generic;
     using System.Collections.ObjectModel;
     using System.ComponentModel;
+    using System.ComponentModel.DataAnnotations;
     using System.Globalization;
+    using System.IO;
+    using System.Threading;
     using System.Threading.Tasks;
     using System.Windows.Threading;
     using Microsoft.Extensions.Logging;
     using PropertyChanged.SourceGenerator;
+    using TMP.Work.CommunicatorPSDTU.Common;
     using TMP.Work.CommunicatorPSDTU.Common.Model;
 
     public sealed partial class MainViewModel : CommunityToolkit.Mvvm.ComponentModel.ObservableObject, IDisposable
@@ -66,35 +70,74 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
         private CommunicatorTcpClient? communicatorTcpClient;
 
-        private bool isExcelConfigured;
-
         [Notify(set: Setter.Private)] private bool isDevicesChecking, isDevicesChecked;
 
         private readonly Dispatcher uiDispatcher;
 
-        private bool isCheckNetworkModeAndLevel;
+        private int isCheckNetworkModeAndLevel;
+
+        /// <summary>
+        /// Устройство поддерживает текстовые команды служебного канала.
+        /// </summary>
+        [Notify(set: Setter.Private)] private bool isTextCommandDevice;
+
+        [Notify(set: Setter.Private)] private string textStatus = string.Empty;
+        [Notify(set: Setter.Private)] private string textDiag = string.Empty;
+        [Notify(set: Setter.Private)] private string textCounters = string.Empty;
+        [Notify(set: Setter.Private)] private string textConfig = string.Empty;
+        [Notify(set: Setter.Private)] private string textServer = string.Empty;
+        [Notify(set: Setter.Private)] private string textBbox = string.Empty;
+        [Notify(set: Setter.Private)] private string textStack = string.Empty;
+        [Notify(set: Setter.Private)] private string textUart = string.Empty;
+        [Notify(set: Setter.Private)] private string textCell = string.Empty;
+        [Notify(set: Setter.Private)] private string textPins = string.Empty;
+        [Notify(set: Setter.Private)] private string textLog = string.Empty;
+        [Notify(set: Setter.Private)] private string textUrcLog = string.Empty;
+        [Notify(set: Setter.Private)] private string textUrcs = string.Empty;
+        [Notify(set: Setter.Private)] private string textConnectionStatus = string.Empty;
+
+        public ObservableCollection<Model.DiagnosticSection> DiagnosticLeftSections { get; } = [];
+
+        public ObservableCollection<Model.DiagnosticSection> DiagnosticCenterSections { get; } = [];
+
+        public ObservableCollection<Model.DiagnosticSection> DiagnosticRightSections { get; } = [];
+
+        [Notify] private string commandInput = string.Empty;
+        [Notify(set: Setter.Private)] private string commandOutput = string.Empty;
+
+        private System.Threading.Timer? textCommandTimer;
+
+        private int isTextCommandPollRunning;
+
+        private int textCommandPollCounter;
+
+        private const int TextCommandPollIntervalMs = 2_000;
+
+        private static readonly string[] TextDiagnosticsCommands =
+        [
+            "STATUS",
+            "DIAG",
+            "COUNTERS",
+            "CONFIG",
+            "SERVER",
+            "CELL",
+            "BBOX",
+            "STACK",
+            "UART",
+            "PINS",
+            "LOG 4",
+            "URCLOG",
+            "URCS",
+        ];
 
         public MainViewModel(ILogger logger)
         {
-            this.logger = logger;
+            this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
             this.logger.LogTrace("MainViewModel ctor");
 
-            this.uiDispatcher = System.Windows.Application.Current.Dispatcher;
+            this.uiDispatcher = System.Windows.Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
 
-            if (System.IO.File.Exists(AppSettings.FileName))
-            {
-                try
-                {
-                    string json = System.IO.File.ReadAllText(AppSettings.FileName, System.Text.Encoding.UTF8);
-                    this.Settings = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json) ?? new();
-                }
-                catch (Exception e)
-                {
-                    this.logger.LogError(e, "Failed to read program settings.");
-                }
-            }
-
-            this.Settings ??= new();
+            this.Settings = AppSettingsStore.Load(this.logger);
 
             this.Settings.PropertyChanged += this.Settings_PropertyChanged;
 
@@ -102,7 +145,14 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
             if (string.IsNullOrEmpty(this.Settings.AppLanguage) == false)
             {
-                cultureInfo = new(this.Settings.AppLanguage);
+                try
+                {
+                    cultureInfo = new(this.Settings.AppLanguage);
+                }
+                catch (CultureNotFoundException)
+                {
+                    cultureInfo = CultureInfo.CurrentUICulture;
+                }
             }
 
             if (Common.Resources.CultureResources.SupportedCultures.Contains(cultureInfo))
@@ -113,9 +163,19 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
             this.State = MainViewModelState.Ready;
         }
 
-        ~MainViewModel() => this.Dispose();
-
         #region Private methods
+
+        private void InvokeOnUiThread(Action action)
+        {
+            if (this.uiDispatcher.CheckAccess())
+            {
+                action();
+            }
+            else
+            {
+                this.uiDispatcher.Invoke(action);
+            }
+        }
 
         private void Settings_PropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
@@ -125,12 +185,11 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                 this.OnPropertyChanged(nameof(this.ConnectCommandHeader));
             }
 
-            if (e.PropertyName == nameof(AppSettings.NetStrengthCheckInterval))
+            if (e.PropertyName == nameof(AppSettings.NetStrengthCheckInterval) && this.netLevelCheckTimer is not null)
             {
-                if (this.isCheckNetworkModeAndLevel)
-                {
-                    this.netLevelCheckTimer?.Change(dueTime: TimeSpan.Zero, period: TimeSpan.FromMilliseconds(this.Settings.NetStrengthCheckInterval));
-                }
+                this.netLevelCheckTimer.Change(
+                    dueTime: TimeSpan.Zero,
+                    period: TimeSpan.FromMilliseconds(Math.Max(1, (int)this.Settings.NetStrengthCheckInterval)));
             }
 
             if (e.PropertyName == nameof(AppSettings.IpAddress))
@@ -146,22 +205,19 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                 case MainViewModelState.Ready:
                     this.IsConnected = false;
 
-                    this.netLevelCheckTimer?.Dispose();
-                    this.communicatorTcpClient?.Close();
+                    this.DisposeNetLevelCheckTimer();
+                    this.StopTextCommandPolling();
+                    this.CloseAndDisposeClient();
+                    this.DisposeConnectingViewModel();
 
-                    this.cancellationTokenSource?.Dispose();
-                    this.cancellationTokenSource = null;
-
+                    this.IsTextCommandDevice = false;
+                    this.TextConnectionStatus = string.Empty;
+                    this.DiagnosticLeftSections.Clear();
+                    this.DiagnosticCenterSections.Clear();
+                    this.DiagnosticRightSections.Clear();
                     this.CheckingDevicesState = null;
 
-                    this.uiDispatcher.Invoke(this.ClearListCommand.NotifyCanExecuteChanged);
-                    this.uiDispatcher.Invoke(this.StartCheckDevicesCommand.NotifyCanExecuteChanged);
-
-                    this.uiDispatcher.Invoke(this.PasteListFromClipboardCommand.NotifyCanExecuteChanged);
-                    this.uiDispatcher.Invoke(this.CopyResultToClipboardCommand.NotifyCanExecuteChanged);
-
-                    this.uiDispatcher.Invoke(this.PasteListFromFileCommand.NotifyCanExecuteChanged);
-                    this.uiDispatcher.Invoke(this.WriteResultToFileCommand.NotifyCanExecuteChanged);
+                    this.NotifyListCommandsCanExecuteChanged();
 
                     break;
 
@@ -171,6 +227,8 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                     this.OnPropertyChanged(nameof(this.IsReady));
 
                     this.IsConnected = false;
+                    this.IsTextCommandDevice = false;
+                    this.StopTextCommandPolling();
 
                     this.DeviceConfig = null;
                     this.DeviceRs485Config = null;
@@ -186,37 +244,45 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                 case MainViewModelState.Connected:
                     this.IsConnected = true;
 
-                    this.cancellationTokenSource?.TryReset();
+                    // Диалог подключения больше не нужен: его таймер должен быть остановлен.
+                    this.DisposeConnectingViewModel();
 
-                    this.netLevelCheckTimer = new System.Threading.Timer(callback: this.NetLevelCheckTimerCallback,
-                                                                                         null,
-                                                                                         dueTime: TimeSpan.Zero,
-                                                                                         period: TimeSpan.FromMilliseconds(this.Settings.NetStrengthCheckInterval));
+                    if (this.IsTextCommandDevice)
+                    {
+                        this.StartTextCommandPolling();
+                    }
+                    else
+                    {
+                        // Таймер создаётся только при входе в Connected. Возврат из CheckingDevice
+                        // не должен пересоздавать его, иначе опрос запускается бесконечно.
+                        this.netLevelCheckTimer ??= new System.Threading.Timer(
+                            callback: this.NetLevelCheckTimerCallback,
+                            state: null,
+                            dueTime: TimeSpan.Zero,
+                            period: TimeSpan.FromMilliseconds(Math.Max(1, (int)this.Settings.NetStrengthCheckInterval)));
+                    }
 
                     break;
 
                 case MainViewModelState.Cancelling:
-
-                    this.cancellationTokenSource?.TryReset();
-
                     break;
 
                 case MainViewModelState.CheckingDevice:
                     break;
+
                 case MainViewModelState.CheckingDevices:
 
                     this.IsDevicesChecking = true;
 
-                    this.uiDispatcher.Invoke(this.StartCheckDevicesCommand.NotifyCanExecuteChanged);
-                    this.uiDispatcher.Invoke(this.PasteListFromClipboardCommand.NotifyCanExecuteChanged);
-                    this.uiDispatcher.Invoke(this.ClearListCommand.NotifyCanExecuteChanged);
+                    this.NotifyListCommandsCanExecuteChanged();
 
                     this.IsConnected = false;
 
-                    this.netLevelCheckTimer?.Dispose();
-                    this.communicatorTcpClient?.Close();
+                    this.DisposeNetLevelCheckTimer();
+                    this.StopTextCommandPolling();
+                    this.CloseAndDisposeClient();
+                    this.IsTextCommandDevice = false;
 
-                    this.cancellationTokenSource?.TryReset();
                     break;
 
                 default:
@@ -226,8 +292,886 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
             this.OnPropertyChanged(nameof(this.ConnectCommandHeader));
             this.OnPropertyChanged(nameof(this.Message));
 
-            this.uiDispatcher.Invoke(this.ConnectCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.ConnectCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.RunTextCommandCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.RefreshTextCommandsCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.RestartModemCommand.NotifyCanExecuteChanged);
         }
+
+        private void DisposeNetLevelCheckTimer()
+        {
+            this.netLevelCheckTimer?.Dispose();
+            this.netLevelCheckTimer = null;
+        }
+
+        internal static bool IsTextCommandFirmware(Model.Info? info)
+        {
+            if (info is null || string.IsNullOrWhiteSpace(info.Name))
+            {
+                return false;
+            }
+
+            if (info.Name.Contains("TMP DevLabs", StringComparison.OrdinalIgnoreCase) == false
+                || info.Name.Contains("modem", StringComparison.OrdinalIgnoreCase) == false)
+            {
+                return false;
+            }
+
+            // Текстовый канал появился в прошивке 2.0. Если версия не указана,
+            // ориентируемся на строку идентификации устройства.
+            if (string.IsNullOrWhiteSpace(info.FirmwareVersion))
+            {
+                return true;
+            }
+
+            if (int.TryParse(info.FirmwareVersion, NumberStyles.Integer, CultureInfo.InvariantCulture, out int version) == false)
+            {
+                return true;
+            }
+
+            return version >= 2;
+        }
+
+        private async Task<bool> TryEnableTextCommandsAsync(CommunicatorTcpClient client)
+        {
+            TextCommandResult ping = await client.ExecuteTextCommandAsync("PING");
+
+            bool isAvailable = ping.IsSuccess
+                && ping.Payload.Contains("pong", StringComparison.OrdinalIgnoreCase);
+
+            if (isAvailable == false)
+            {
+                this.logger.LogWarning(
+                    "Text command channel is not available: {Error}",
+                    ping.Error ?? ping.Response);
+            }
+
+            return isAvailable;
+        }
+
+        private void StartTextCommandPolling()
+        {
+            this.StopTextCommandPolling();
+
+            if (this.IsTextCommandDevice == false)
+            {
+                return;
+            }
+
+            // Проверка текстового канала не должна задерживать подключение:
+            // PING выполняется в фоне уже после перехода в Connected.
+            _ = Task.Run(this.ProbeTextChannelAndStartPollingAsync);
+        }
+
+        private void SetTextConnectionStatus(string value)
+        {
+            this.InvokeOnUiThread(() =>
+            {
+                this.TextConnectionStatus = value;
+                this.RebuildDiagnosticsTables();
+            });
+        }
+
+        private async Task ProbeTextChannelAndStartPollingAsync()
+        {
+            CommunicatorTcpClient? client = this.communicatorTcpClient;
+
+            if (client is null)
+            {
+                return;
+            }
+
+            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_checking);
+
+            if (await client.EnsureTextSessionAsync().ConfigureAwait(false) == false)
+            {
+                this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+
+                return;
+            }
+
+            bool isAvailable = await this.TryEnableTextCommandsAsync(client).ConfigureAwait(false);
+
+            if (isAvailable == false)
+            {
+                this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+
+                this.textCommandTimer = new System.Threading.Timer(
+                    callback: this.TextCommandPollTimerCallback,
+                    state: null,
+                    dueTime: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs),
+                    period: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs));
+
+                return;
+            }
+
+            if (this.IsTextCommandDevice == false || this.communicatorTcpClient is null)
+            {
+                return;
+            }
+
+            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok);
+
+            this.textCommandTimer = new System.Threading.Timer(
+                callback: this.TextCommandPollTimerCallback,
+                state: null,
+                dueTime: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs),
+                period: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs));
+        }
+
+        private void StopTextCommandPolling()
+        {
+            this.textCommandTimer?.Dispose();
+            this.textCommandTimer = null;
+
+            Volatile.Write(ref this.isTextCommandPollRunning, 0);
+        }
+
+        private void TextCommandPollTimerCallback(object? state)
+        {
+            if (Interlocked.Exchange(ref this.isTextCommandPollRunning, 1) == 1)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    CommunicatorTcpClient? client = this.communicatorTcpClient;
+
+                    if (client is null || client.Connected == false)
+                    {
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+
+                        return;
+                    }
+
+                    this.SetTextConnectionStatus("PING...");
+
+                    if (await client.EnsureTextSessionAsync().ConfigureAwait(false) == false)
+                    {
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+
+                        return;
+                    }
+
+                    TextCommandResult ping = await client.ExecuteTextCommandAsync("PING").ConfigureAwait(false);
+
+                    if (ping.IsSuccess == false
+                        || ping.Payload.Contains("pong", StringComparison.OrdinalIgnoreCase) == false)
+                    {
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+
+                        this.logger.LogWarning("Diagnostics PING failed: {Error}", ping.Error ?? ping.Response);
+
+                        // Следующая попытка начнёт новую текстовую сессию.
+                        client.InvalidateTextSession();
+
+                        return;
+                    }
+
+                    this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok);
+
+                    int counter = Interlocked.Increment(ref this.textCommandPollCounter);
+
+                    string[] pollCommands =
+                    [
+                        "STATUS",
+                        "DIAG",
+                        "COUNTERS",
+                        "SERVER",
+                        "BBOX",
+                        "STACK",
+                        "UART",
+                    ];
+
+                    string command = pollCommands[(counter - 1) % pollCommands.Length];
+
+                    this.SetTextConnectionStatus($"{command}...");
+
+                    TextCommandResult result = await client.ExecuteTextCommandAsync(command).ConfigureAwait(false);
+
+                    this.ApplyTextCommandResult(command, result);
+                    this.ApplyDiagnosticsSignalFields(command, result);
+
+                    if (result.IsSuccess == false)
+                    {
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+
+                        client.InvalidateTextSession();
+
+                        this.logger.LogWarning("Diagnostics command {Command} failed: {Error}", command, result.Error);
+                    }
+                    else
+                    {
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok);
+                    }
+                }
+                catch (Exception e)
+                {
+                    this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+
+                    this.logger.LogError(e, "Text command polling failed.");
+                }
+                finally
+                {
+                    Volatile.Write(ref this.isTextCommandPollRunning, 0);
+                }
+            });
+        }
+
+        private async Task RefreshTextDiagnosticsCoreAsync(CommunicatorTcpClient client)
+        {
+            foreach (string command in TextDiagnosticsCommands)
+            {
+                TextCommandResult result = await client.ExecuteTextCommandAsync(command).ConfigureAwait(false);
+
+                this.ApplyTextCommandResult(command, result);
+
+                if (result.IsSuccess == false)
+                {
+                    this.AppendCommandOutput($"{command}: {result.Error}");
+                }
+            }
+        }
+
+        private void ApplyDiagnosticsSignalFields(string command, TextCommandResult result)
+        {
+            if (result.IsSuccess == false)
+            {
+                return;
+            }
+
+            int space = command.IndexOf(' ');
+            string keyword = (space < 0 ? command : command[..space]).ToUpperInvariant();
+
+            if (keyword is not ("STATUS" or "DIAG"))
+            {
+                return;
+            }
+
+            string? mode = null;
+            byte? level = null;
+
+            foreach (string token in result.Payload.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (token.StartsWith("rat=", StringComparison.OrdinalIgnoreCase))
+                {
+                    mode = token[4..].ToUpperInvariant() switch
+                    {
+                        "LTE" => "4G",
+                        "3G" => "3G",
+                        "2G" => "2G",
+                        _ => token[4..],
+                    };
+                }
+                else if (token.StartsWith("sql=", StringComparison.OrdinalIgnoreCase)
+                         && byte.TryParse(token[4..], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte parsedLevel)
+                         && parsedLevel <= 31)
+                {
+                    level = parsedLevel;
+                }
+            }
+
+            if (mode is null && level is null)
+            {
+                return;
+            }
+
+            this.InvokeOnUiThread(() =>
+            {
+                if (mode is not null)
+                {
+                    this.DeviceNetMode = mode;
+                }
+
+                if (level is not null)
+                {
+                    this.DeviceNetLevel = level.Value;
+                }
+            });
+
+            this.RebuildDiagnosticsTables();
+        }
+
+        private void ApplyTextCommandResult(string command, TextCommandResult result)
+        {
+            string value = result.IsSuccess ? result.Payload : $"ERR: {result.Error}";
+
+            int space = command.IndexOf(' ');
+            string keyword = (space < 0 ? command : command[..space]).ToUpperInvariant();
+
+            switch (keyword)
+            {
+                case "STATUS":
+                    this.TextStatus = value;
+                    break;
+                case "DIAG":
+                    this.TextDiag = value;
+                    break;
+                case "COUNTERS":
+                    this.TextCounters = value;
+                    break;
+                case "CONFIG":
+                    this.TextConfig = value;
+                    break;
+                case "SERVER":
+                    this.TextServer = value;
+                    break;
+                case "BBOX":
+                    this.TextBbox = value;
+                    break;
+                case "STACK":
+                    this.TextStack = value;
+                    break;
+                case "UART":
+                    this.TextUart = value;
+                    break;
+                case "CELL":
+                    this.TextCell = value;
+                    break;
+                case "PINS":
+                    this.TextPins = value;
+                    break;
+                case "LOG":
+                    this.TextLog = value;
+                    break;
+                case "URCLOG":
+                    this.TextUrcLog = value;
+                    break;
+                case "URCS":
+                    this.TextUrcs = value;
+                    break;
+                default:
+                    break;
+            }
+
+            this.RebuildDiagnosticsTables();
+        }
+
+        private void RebuildDiagnosticsTables()
+        {
+            List<KeyValuePair<string, string>> status = ParseTokens(this.TextStatus);
+            List<KeyValuePair<string, string>> diag = ParseTokens(
+                (this.TextDiag ?? string.Empty)
+                    .Replace("/mp=", " mp=", StringComparison.OrdinalIgnoreCase)
+                    .Replace("/pb=", " pb=", StringComparison.OrdinalIgnoreCase));
+            List<KeyValuePair<string, string>> counters = ParseTokens(this.TextCounters);
+            List<KeyValuePair<string, string>> server = ParseTokens(this.TextServer);
+            List<KeyValuePair<string, string>> bbox = ParseTokens(this.TextBbox);
+            List<KeyValuePair<string, string>> stack = ParseTokens(this.TextStack);
+            (List<KeyValuePair<string, string>> uartRs485, List<KeyValuePair<string, string>> uartModem) = SplitUart(this.TextUart);
+
+            string connectionText = string.IsNullOrWhiteSpace(this.TextConnectionStatus)
+                ? "нет данных"
+                : this.TextConnectionStatus;
+
+            Model.DiagnosticValueStatus connectionStatus =
+                connectionText.Contains("Нет", StringComparison.OrdinalIgnoreCase)
+                || connectionText.Contains("Offline", StringComparison.OrdinalIgnoreCase)
+                    ? Model.DiagnosticValueStatus.Error
+                    : connectionText.Contains("PING", StringComparison.OrdinalIgnoreCase)
+                      || connectionText.Contains("Проверка", StringComparison.OrdinalIgnoreCase)
+                      || connectionText.Contains("Checking", StringComparison.OrdinalIgnoreCase)
+                        ? Model.DiagnosticValueStatus.Warning
+                        : Model.DiagnosticValueStatus.Good;
+
+            string mode = !string.IsNullOrWhiteSpace(this.DeviceNetMode)
+                ? this.DeviceNetMode
+                : NormalizeMode(GetToken(status, "rat")) ?? "—";
+
+            string level = this.DeviceNetLevel > 0
+                ? $"{this.DeviceNetLevel} / 31"
+                : GetToken(diag, "sql") is { } sql
+                    ? $"{sql} / 31"
+                    : "—";
+
+            string rssi = GetToken(status, "rssi") ?? GetToken(diag, "rssi") ?? "—";
+            if (rssi != "—" && rssi.EndsWith("dBm", StringComparison.OrdinalIgnoreCase) == false)
+            {
+                rssi += " dBm";
+            }
+
+            string diagText = string.IsNullOrWhiteSpace(this.TextDiag)
+                ? DiagnosticText.Translate("нет данных")
+                : this.TextDiag.StartsWith("ERR", StringComparison.OrdinalIgnoreCase)
+                    ? DiagnosticText.Translate("нет ответа")
+                    : "OK";
+
+            Model.DiagnosticValueStatus diagStatus = diagText == "OK"
+                ? Model.DiagnosticValueStatus.Good
+                : Model.DiagnosticValueStatus.Warning;
+
+            List<Model.DiagnosticSection> left =
+            [
+                Section(
+                    "СОСТОЯНИЕ",
+                    Item("Связь / PING", connectionText, connectionStatus),
+                    Item("Режим сети", mode),
+                    Item("Уровень сигнала", level),
+                    Item("RSSI", rssi),
+                    Item("IP-адрес", GetToken(status, "ip") ?? GetToken(diag, "ip") ?? "—"),
+                    Item("Время работы", FormatUptime(GetToken(status, "up"))),
+                    Item("Клиент", GetToken(status, "client") ?? "—"),
+                    Item("DIAG", diagText, diagStatus)),
+                Section(
+                    "УСТРОЙСТВО",
+                    Item("Модель", this.DeviceInfo?.Name ?? "—"),
+                    Item("Прошивка", this.FormatFirmware()),
+                    Item("Последний сброс", GetToken(counters, "last") ?? "—")),
+                Section(
+                    "ДИАГНОСТИКА",
+                    Item("Состояние модема", GetToken(diag, "modem") ?? "—"),
+                    Item("Регистрация", FormatOnOff(GetToken(diag, "reg", 0))),
+                    Item("Качество сигнала (CSQ)", GetToken(diag, "sql") ?? "—"),
+                    Item("Загрузок модема", GetToken(diag, "boot") ?? "—"),
+                    Item("Активаций PDP", GetToken(diag, "dial") ?? "—"),
+                    Item("Потерь PDP", GetToken(diag, "pdp") ?? "—"),
+                    Item("Потерь регистрации", GetToken(diag, "reg", 1) ?? "—"),
+                    Item("Сокетов открыто / закрыто", GetToken(diag, "sock") ?? "—"),
+                    Item("AT: таймауты / ошибки", GetToken(diag, "at") ?? "—"),
+                    Item("Уведомлений recv", GetToken(diag, "rcv") ?? "—"),
+                    Item("Чтений с данными", GetToken(diag, "mp") ?? "—"),
+                    Item("Байт от модуля", GetToken(diag, "pb") ?? "—"),
+                    Item("PING: успешно / отказ", GetToken(diag, "ping") ?? "—"),
+                    Item("NAT: успешно / отказ", GetToken(diag, "nat") ?? "—"),
+                    Item("Слушатели подтверждены", FormatOnOff(GetToken(diag, "lst")))),
+            ];
+
+            (string rs485Rx, string rs485Tx) = SplitPair(GetToken(counters, "rs485"));
+            (string tcpUp, string tcpClosed) = SplitPair(GetToken(counters, "tcp"));
+
+            List<Model.DiagnosticSection> center =
+            [
+                Section(
+                    "RS485",
+                    Item("Принято кадров", rs485Rx),
+                    Item("Передано кадров", rs485Tx),
+                    Item("Вызовов отправки", GetToken(counters, "tx") ?? "—"),
+                    Item("Переполнений UART", GetToken(counters, "ovr") ?? "—"),
+                    Item("Отброшено кадров", GetToken(counters, "drop", 0) ?? "—")),
+                Section(
+                    "TCP",
+                    Item("Установлено соединений", tcpUp),
+                    Item("Закрыто соединений", tcpClosed),
+                    Item("Отброшено данных RX / TX", GetToken(counters, "drop", 1) ?? "—"),
+                    Item("Отказов отправки", GetToken(counters, "sendfail") ?? "—"),
+                    Item("Закрытий: успешно / ошибка / прочее", GetToken(counters, "closed") ?? "—"),
+                    Item("Байт принято / передано", $"{GetToken(counters, "brx") ?? "—"} / {GetToken(counters, "btx") ?? "—"}"),
+                    Item("Активных клиентов", GetToken(counters, "act") ?? "—"),
+                    Item("Байт в очереди", GetToken(counters, "pend") ?? "—")),
+                Section(
+                    "WATCHDOG",
+                    Item("Таймаут", FormatMilliseconds(GetToken(counters, "wdt"))),
+                    Item("Загрузок", GetToken(counters, "boot") ?? "—"),
+                    Item("Сбросов подряд", GetToken(counters, "streak") ?? "—"),
+                    Item("Безопасный режим", FormatOnOff(GetToken(counters, "safe")))),
+                Section(
+                    "ИНТЕНСИВНОСТЬ",
+                    Item("Опросов / отправок / приёмов, в секунду", GetToken(counters, "rate") ?? "—")),
+                Section(
+                    "UART",
+                    Item("RS485: принято / передано", $"{GetToken(uartRs485, "rx") ?? "—"} / {GetToken(uartRs485, "tx") ?? "—"}"),
+                    Item("RS485: ошибки кадра / переполнения", $"{GetToken(uartRs485, "fe") ?? "—"} / {GetToken(uartRs485, "ovr") ?? "—"}"),
+                    Item("Модем: принято / передано", $"{GetToken(uartModem, "rx") ?? "—"} / {GetToken(uartModem, "tx") ?? "—"}"),
+                    Item("Модем: ошибки кадра / переполнения", $"{GetToken(uartModem, "fe") ?? "—"} / {GetToken(uartModem, "ovr") ?? "—"}")),
+            ];
+
+            List<Model.DiagnosticSection> right =
+            [
+                Section(
+                    "СОЕДИНЕНИЯ",
+                    Item("Режим сервера", GetToken(server, "mode") ?? "—"),
+                    Item("Порт моста", GetToken(server, "bridge") ?? "—"),
+                    Item("Порт настройки", GetToken(server, "setup") ?? "—"),
+                    Item("Мост открыт", FormatOnOff(GetToken(server, "bridge_open"))),
+                    Item("Setup открыт", FormatOnOff(GetToken(server, "setup_open"))),
+                    Item("Прослушивание", FormatOnOff(GetToken(server, "listening"))),
+                    Item("Сокеты моста (bcli)", GetToken(server, "bcli") ?? "—"),
+                    Item("Сокет настройки (scli)", GetToken(server, "scli") ?? "—"),
+                    Item("Занятые сокеты (busy)", GetToken(server, "busy") ?? "—"),
+                    Item("rp / rs / rb / ro / re", $"{GetToken(server, "rp") ?? "—"} / {GetToken(server, "rs") ?? "—"} / {GetToken(server, "rb") ?? "—"} / {GetToken(server, "ro") ?? "—"} / {GetToken(server, "re") ?? "—"}")),
+                Section(
+                    "ГЛАВНЫЙ ЦИКЛ",
+                    Item("Стадия", GetToken(bbox, "stage") ?? "—"),
+                    Item("Шагов цикла", GetToken(bbox, "seq") ?? "—"),
+                    Item("Возраст метки", FormatMilliseconds(GetToken(bbox, "age"))),
+                    Item("Застревание", FormatMilliseconds(GetToken(bbox, "stuck"))),
+                    Item("Источник сброса", FormatResetSource(GetToken(bbox, "reset"))),
+                    Item("Чтений setup", GetToken(bbox, "sred") ?? "—"),
+                    Item("Доставлено в setup", GetToken(bbox, "srx") ?? "—"),
+                    Item("Без привязки", GetToken(bbox, "unb") ?? "—"),
+                    Item("Пустых чтений", GetToken(bbox, "emp") ?? "—"),
+                    Item("Таймаутов чтения", GetToken(bbox, "rto") ?? "—")),
+                Section(
+                    "СТЕК",
+                    Item("Сейчас", FormatBytes(GetToken(stack, "now"))),
+                    Item("Пик", FormatBytes(GetToken(stack, "max"))),
+                    Item("Всего", FormatBytes(GetToken(stack, "total")))),
+            ];
+
+            this.InvokeOnUiThread(() =>
+            {
+                this.DiagnosticLeftSections.Clear();
+                foreach (Model.DiagnosticSection section in left)
+                {
+                    this.DiagnosticLeftSections.Add(section);
+                }
+
+                this.DiagnosticCenterSections.Clear();
+                foreach (Model.DiagnosticSection section in center)
+                {
+                    this.DiagnosticCenterSections.Add(section);
+                }
+
+                this.DiagnosticRightSections.Clear();
+                foreach (Model.DiagnosticSection section in right)
+                {
+                    this.DiagnosticRightSections.Add(section);
+                }
+            });
+        }
+
+        private static Model.DiagnosticSection Section(string title, params Model.DiagnosticParameter[] items)
+        {
+            Model.DiagnosticSection section = new(DiagnosticText.Translate(title));
+
+            foreach (Model.DiagnosticParameter item in items)
+            {
+                section.Items.Add(item);
+            }
+
+            return section;
+        }
+
+        private static Model.DiagnosticParameter Item(
+            string name,
+            string value,
+            Model.DiagnosticValueStatus status = Model.DiagnosticValueStatus.Normal)
+        {
+            return new Model.DiagnosticParameter(DiagnosticText.Translate(name), value, status);
+        }
+
+        private static List<KeyValuePair<string, string>> ParseTokens(string? text)
+        {
+            List<KeyValuePair<string, string>> result = [];
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return result;
+            }
+
+            foreach (string token in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int separator = token.IndexOf('=');
+
+                if (separator > 0)
+                {
+                    result.Add(new KeyValuePair<string, string>(
+                        token[..separator].ToLowerInvariant(),
+                        token[(separator + 1)..]));
+                }
+            }
+
+            return result;
+        }
+
+        private static string? GetToken(IReadOnlyList<KeyValuePair<string, string>> tokens, string key, int occurrence = 0)
+        {
+            int seen = 0;
+
+            foreach (KeyValuePair<string, string> token in tokens)
+            {
+                if (token.Key.Equals(key, StringComparison.OrdinalIgnoreCase) == false)
+                {
+                    continue;
+                }
+
+                if (seen == occurrence)
+                {
+                    return token.Value;
+                }
+
+                seen++;
+            }
+
+            return null;
+        }
+
+        private static (string Rx, string Tx) SplitPair(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return ("—", "—");
+            }
+
+            string[] parts = value.Split('/', 2);
+
+            return parts.Length == 2 ? (parts[0], parts[1]) : (value, "—");
+        }
+
+        private static (List<KeyValuePair<string, string>> Rs485, List<KeyValuePair<string, string>> Modem) SplitUart(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return ([], []);
+            }
+
+            string[] parts = value.Split('|', 2);
+
+            return (ParseTokens(parts[0]), parts.Length > 1 ? ParseTokens(parts[1]) : []);
+        }
+
+        private static string? NormalizeMode(string? mode)
+        {
+            return mode?.ToUpperInvariant() switch
+            {
+                "LTE" => "4G",
+                "4G" => "4G",
+                "3G" => "3G",
+                "2G" => "2G",
+                _ => mode,
+            };
+        }
+
+        private static string FormatUptime(string? secondsText)
+        {
+            string? normalized = secondsText?.Trim().TrimEnd('s', 'S', 'с', 'С');
+
+            if (long.TryParse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture, out long seconds) == false
+                || seconds < 0)
+            {
+                return secondsText ?? "—";
+            }
+
+            TimeSpan time = TimeSpan.FromSeconds(seconds);
+            string hoursUnit = DiagnosticText.Translate("ч");
+            string minutesUnit = DiagnosticText.Translate("мин");
+            string secondsUnit = DiagnosticText.Translate("с");
+            string text = time.TotalHours >= 1
+                ? $"{(int)time.TotalHours} {hoursUnit} {time.Minutes:00} {minutesUnit} {time.Seconds:00} {secondsUnit}"
+                : $"{time.Minutes} {minutesUnit} {time.Seconds:00} {secondsUnit}";
+
+            return $"{text} ({seconds} {secondsUnit})";
+        }
+
+        private string FormatFirmware()
+        {
+            string? version = this.DeviceInfo?.FirmwareVersion;
+
+            if (string.IsNullOrWhiteSpace(version))
+            {
+                version = GetToken(ParseTokens(this.TextStatus), "fw");
+            }
+
+            if (string.IsNullOrWhiteSpace(version))
+            {
+                return "—";
+            }
+
+            string? date = this.DeviceInfo?.FirmwareDate;
+
+            return string.IsNullOrWhiteSpace(date) ? version : $"{version}.{date}";
+        }
+
+        private static string FormatMilliseconds(string? value)
+        {
+            return long.TryParse(value, out long milliseconds) ? $"{milliseconds:N0} мс" : value ?? "—";
+        }
+
+        private static string FormatBytes(string? value)
+        {
+            return long.TryParse(value, out long bytes) ? $"{bytes:N0} Б" : value ?? "—";
+        }
+
+        private static string FormatResetSource(string? value)
+        {
+            string text = value switch
+            {
+                "1" => "команда",
+                "2" => "кнопка",
+                "0" => "нет",
+                null or "" => "—",
+                _ => value,
+            };
+
+            return DiagnosticText.Translate(text);
+        }
+
+        private static string FormatOnOff(string? value)
+        {
+            string text = value switch
+            {
+                "1" => "да",
+                "0" => "нет",
+                null or "" => "—",
+                _ => value,
+            };
+
+            return DiagnosticText.Translate(text);
+        }
+
+        private void AppendCommandOutput(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                return;
+            }
+
+            string line = $"[{DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}] {message}";
+
+            this.InvokeOnUiThread(() =>
+            {
+                string output = this.CommandOutput;
+
+                if (string.IsNullOrEmpty(output) == false)
+                {
+                    output += Environment.NewLine;
+                }
+
+                output += line;
+
+                if (output.Length > 20000)
+                {
+                    output = output[^20000..];
+                }
+
+                this.CommandOutput = output;
+            });
+        }
+
+        private bool CanRunTextCommand(string? command)
+        {
+            string text = string.IsNullOrWhiteSpace(command) ? this.CommandInput : command;
+
+            return this.IsConnected
+                && this.IsTextCommandDevice
+                && this.communicatorTcpClient is not null
+                && string.IsNullOrWhiteSpace(text) == false;
+        }
+
+        [RelayCommand(CanExecute = nameof(CanRunTextCommand))]
+        private async Task RunTextCommandAsync(string? command)
+        {
+            CommunicatorTcpClient? client = this.communicatorTcpClient;
+
+            string text = (string.IsNullOrWhiteSpace(command) ? this.CommandInput : command).Trim();
+
+            if (client is null || string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            this.AppendCommandOutput($"> {text}");
+
+            try
+            {
+                TextCommandResult result = await client.ExecuteTextCommandAsync(text);
+
+                this.ApplyTextCommandResult(text, result);
+
+                this.AppendCommandOutput(result.IsSuccess
+                    ? $"{text}: {result.Response}"
+                    : $"{text}: {result.Error}");
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "Text command '{Command}' failed.", text);
+
+                this.AppendCommandOutput($"{text}: {e.Message}");
+            }
+            finally
+            {
+                if (command is null)
+                {
+                    this.CommandInput = string.Empty;
+                }
+            }
+        }
+
+        private bool CanRefreshTextCommands()
+        {
+            return this.IsConnected
+                && this.IsTextCommandDevice
+                && this.communicatorTcpClient is not null;
+        }
+
+        [RelayCommand(CanExecute = nameof(CanRefreshTextCommands))]
+        private async Task RefreshTextCommandsAsync()
+        {
+            CommunicatorTcpClient? client = this.communicatorTcpClient;
+
+            if (client is null)
+            {
+                return;
+            }
+
+            this.AppendCommandOutput("refresh all");
+
+            await this.RefreshTextDiagnosticsCoreAsync(client);
+        }
+
+        private bool CanRestartModem()
+        {
+            return this.IsConnected
+                && this.IsTextCommandDevice
+                && this.communicatorTcpClient is not null;
+        }
+
+        [RelayCommand(CanExecute = nameof(CanRestartModem))]
+        private async Task RestartModemAsync()
+        {
+            CommunicatorTcpClient? client = this.communicatorTcpClient;
+
+            if (client is null)
+            {
+                return;
+            }
+
+            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_restarting);
+
+            TextCommandResult result = await client.ExecuteTextCommandAsync("MODEMRESTART");
+
+            if (result.IsSuccess == false)
+            {
+                this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+
+                this.logger.LogWarning("MODEMRESTART failed: {Error}", result.Error ?? result.Response);
+            }
+        }
+
+        private void OnCommandInputChanged()
+        {
+            this.RunTextCommandCommand.NotifyCanExecuteChanged();
+        }
+
+        private void CloseAndDisposeClient()
+        {
+            this.communicatorTcpClient?.Close();
+            this.communicatorTcpClient?.Dispose();
+            this.communicatorTcpClient = null;
+
+            this.cancellationTokenSource?.Dispose();
+            this.cancellationTokenSource = null;
+        }
+
+        private void DisposeConnectingViewModel()
+        {
+            this.connectingViewModel?.Dispose();
+            this.connectingViewModel = null;
+        }
+
+        private void NotifyListCommandsCanExecuteChanged()
+        {
+            this.InvokeOnUiThread(this.ClearListCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.StartCheckDevicesCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.PasteListFromClipboardCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.CopyResultToClipboardCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.PasteListFromFileCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.WriteResultToFileCommand.NotifyCanExecuteChanged);
+        }
+
 
         private void OnDialogChanged()
         {
@@ -283,47 +1227,74 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
         private void NetLevelCheckTimerCallback(object? state)
         {
-            if (this.isCheckNetworkModeAndLevel)
+            // Interlocked не даёт запустить второй опрос, пока предыдущий не завершился.
+            if (Interlocked.Exchange(ref this.isCheckNetworkModeAndLevel, 1) == 1)
             {
                 return;
             }
 
-            if (this.communicatorTcpClient != null && this.communicatorTcpClient.Connected)
+            CommunicatorTcpClient? client = this.communicatorTcpClient;
+
+            if (client is null || client.Connected == false)
             {
-                var oldState = this.State;
+                Volatile.Write(ref this.isCheckNetworkModeAndLevel, 0);
 
-                this.State = MainViewModelState.CheckingDevice;
-
-                _ = Task.Run(this.CheckNetworkModeAndLevelAsync)
-                .ContinueWith(t =>
+                this.InvokeOnUiThread(() =>
                 {
-                    this.State = oldState;
-                    this.isCheckNetworkModeAndLevel = false;
+                    this.IsConnected = false;
+
+                    if (this.State == MainViewModelState.Connected)
+                    {
+                        this.State = MainViewModelState.Ready;
+                    }
                 });
+
+                this.DisposeNetLevelCheckTimer();
+
+                return;
             }
-            else
+
+            MainViewModelState oldState = this.State;
+
+            this.State = MainViewModelState.CheckingDevice;
+
+            _ = Task.Run(async () =>
             {
-                this.IsConnected = false;
-                this.netLevelCheckTimer?.Dispose();
-            }
+                try
+                {
+                    await this.CheckNetworkModeAndLevelAsync(client).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    this.logger.LogError(e, "Net level check failed.");
+                }
+                finally
+                {
+                    this.InvokeOnUiThread(() =>
+                    {
+                        if (this.State == MainViewModelState.CheckingDevice)
+                        {
+                            this.State = oldState;
+                        }
+                    });
+
+                    Volatile.Write(ref this.isCheckNetworkModeAndLevel, 0);
+                }
+            });
         }
 
-        private async Task CheckNetworkModeAndLevelAsync()
+        private async Task CheckNetworkModeAndLevelAsync(CommunicatorTcpClient client)
         {
-            if (this.communicatorTcpClient == null)
-            {
-                return;
-            }
-
-            this.isCheckNetworkModeAndLevel = true;
-
-            // Проверка уровня сигнала и типа связи
-            var (networkMode, networkLevel) = await this.communicatorTcpClient.ReadNetworkModeAndLevelAsync();
+            // Проверка уровня сигнала и типа связи.
+            var (networkMode, networkLevel) = await client.ReadNetworkModeAndLevelAsync().ConfigureAwait(false);
 
             if (networkLevel > 0)
             {
-                this.DeviceNetLevel = networkLevel;
-                this.DeviceNetMode = networkMode;
+                this.InvokeOnUiThread(() =>
+                {
+                    this.DeviceNetLevel = networkLevel;
+                    this.DeviceNetMode = networkMode;
+                });
             }
         }
 
@@ -345,64 +1316,98 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         {
             this.logger.LogTrace("MainViewModel : OnConnect");
 
-            if (client.Connected)
+            if (client.Connected == false)
             {
-                string message = string.Format(System.Globalization.CultureInfo.CurrentCulture, Resources.Strings.SUCCESSFULLY_CONNECTED_TO, this.Settings.IpAddress, CommunicatorTcpClient.SETUP_PORT);
+                this.logger.LogError("OnConnect: the client is not connected.");
 
-                this.logger.LogDebug(message);
-                this.connectingViewModel?.DetailMessage = message;
+                this.State = MainViewModelState.Ready;
+                this.ShowDialogMessage(Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION);
 
-                try
-                {
-                    #region чтение конфигурации
-
-                    // чтение информации об устройстве
-                    this.DeviceInfo = await client.ReadInfoAsync();
-
-                    if (string.IsNullOrEmpty(this.DeviceInfo.Name))
-                    {
-                        this.Dialog = null;
-
-                        this.State = MainViewModelState.Ready;
-
-                        this.ShowDialogMessage(Resources.Strings.InvalidAnswerUnknownDevice);
-
-                        return;
-                    }
-
-                    // чтение конфигурации сети
-                    this.DeviceNetworkConfig = await client.ReadNetworkConfigAsync();
-
-                    await this.CheckNetworkModeAndLevelAsync();
-
-                    // чтение конфигурации устройства
-                    await this.ReadDeviceConfigAsync(client);
-
-                    this.logger.LogTrace("All device info readed.");
-
-                    #endregion
-
-                    this.State = MainViewModelState.Connected;
-                }
-                catch (Exception e)
-                {
-                    this.logger.LogError(e, Resources.Strings.ERROR_DATA_READING);
-
-                    var exDetails = TMP.Shared.Common.Utils.GetExceptionDetails(e);
-
-                    this.logger.LogError(exDetails);
-
-                    this.State = MainViewModelState.Ready;
-
-                    this.ShowDialogMessage(Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION);
-                }
+                return;
             }
 
-            this.Dialog = null;
+            string message = string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                Resources.Strings.SUCCESSFULLY_CONNECTED_TO,
+                this.Settings.IpAddress,
+                CommunicatorTcpClient.SETUP_PORT);
+
+            this.logger.LogDebug(message);
+            this.connectingViewModel?.DetailMessage = message;
+
+            try
+            {
+                // чтение информации об устройстве
+                this.DeviceInfo = await client.ReadInfoAsync();
+
+                if (string.IsNullOrEmpty(this.DeviceInfo.Name))
+                {
+                    this.State = MainViewModelState.Ready;
+
+                    this.ShowDialogMessage(Resources.Strings.InvalidAnswerUnknownDevice);
+
+                    return;
+                }
+
+                this.IsTextCommandDevice = IsTextCommandFirmware(this.DeviceInfo);
+
+                if (this.IsTextCommandDevice)
+                {
+                    this.TextConnectionStatus = Resources.UI_strings.Diagnostics_connection_checking;
+                }
+
+                // чтение конфигурации сети
+                this.DeviceNetworkConfig = await client.ReadNetworkConfigAsync();
+
+                if (client.LastRequestSucceeded == false)
+                {
+                    throw new IOException("ReadNetworkConfig: no response from the device.");
+                }
+
+                await this.CheckNetworkModeAndLevelAsync(client);
+
+                if (client.LastRequestSucceeded == false)
+                {
+                    throw new IOException("ReadNetworkModeAndLevel: no response from the device.");
+                }
+
+                // чтение конфигурации устройства
+                await this.ReadDeviceConfigAsync(client);
+
+                if (client.LastRequestSucceeded == false)
+                {
+                    throw new IOException("ReadConfig: no response from the device.");
+                }
+
+                if (this.IsTextCommandDevice)
+                {
+                    this.TextConnectionStatus = Resources.UI_strings.Diagnostics_connection_checking;
+                }
+
+                this.logger.LogTrace("All device info readed.");
+
+                this.State = MainViewModelState.Connected;
+
+                this.Dialog = null;
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, Resources.Strings.ERROR_DATA_READING);
+
+                string exDetails = TMP.Shared.Common.Utils.GetExceptionDetails(e);
+
+                this.logger.LogError("{Details}", exDetails);
+
+                this.State = MainViewModelState.Ready;
+
+                this.ShowDialogMessage(Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION);
+            }
         }
 
         private void OnCancelConnecting()
         {
+            this.DisposeConnectingViewModel();
+
             this.State = MainViewModelState.Cancelling;
 
             this.ShowDialogMessage(Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION_CANCELLED, onClose: () =>
@@ -418,9 +1423,11 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
             this.logger.LogError(exception, Resources.Strings.ERROR_DATA_READING);
 
+            this.DisposeConnectingViewModel();
+
             this.Dialog = null;
 
-            if (exception is System.TimeoutException te)
+            if (exception is System.TimeoutException)
             {
                 this.ShowDialogMessage($"{Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION_TIMEOUT}");
             }
@@ -472,30 +1479,32 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
             void updateStatusTimerCallback(object? state)
             {
-                device.Status = dots[dotIndex++];
+                device.Status = dots[dotIndex];
 
-                if (dotIndex >= 4)
-                {
-                    dotIndex = 0;
-                }
+                dotIndex = (dotIndex + 1) % dots.Length;
             }
 
-            var timer = new System.Threading.Timer(callback: updateStatusTimerCallback, null, 0, 200);
+            using System.Threading.Timer timer = new(updateStatusTimerCallback, null, 0, 200);
 
             async Task onConnectToDevice(CommunicatorTcpClient client)
             {
-                string message = string.Format(System.Globalization.CultureInfo.CurrentCulture, Resources.Strings.SUCCESSFULLY_CONNECTED_TO, device.IpAddress, CommunicatorTcpClient.SETUP_PORT);
+                string message = string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    Resources.Strings.SUCCESSFULLY_CONNECTED_TO,
+                    device.IpAddress,
+                    CommunicatorTcpClient.SETUP_PORT);
+
                 this.logger.LogDebug(message);
 
                 // чтение информации об устройстве
-                var deviceInfo = await client.ReadInfoAsync();
+                Model.Info deviceInfo = await client.ReadInfoAsync();
 
                 device.DeviceName = deviceInfo.Name;
                 device.DeviceFirmwareVersion = deviceInfo.FirmwareVersion;
                 device.DeviceFirmwareDate = deviceInfo.FirmwareDate;
 
                 // Проверка уровня сигнала и типа связи
-                var (networkMode, signalStrength) = await client.ReadNetworkModeAndLevelAsync();
+                (string networkMode, byte signalStrength) = await client.ReadNetworkModeAndLevelAsync();
 
                 device.NetMode = networkMode;
                 device.NetLevel = signalStrength;
@@ -507,37 +1516,40 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
             void onErrorGetData(Exception e)
             {
-                this.logger.LogError($"Get info for {device.IpAddress} failed.");
+                this.logger.LogError(e, "Get info for {IpAddress} failed.", device.IpAddress);
+
                 timer.Dispose();
+
                 device.Status = "❌";
             }
 
-            var tcpClient = new CommunicatorTcpClient(this.logger, this.Settings, cancellationToken)
+            CommunicatorTcpClient tcpClient = new(this.logger, this.Settings, cancellationToken)
             {
                 OnConnect = onConnectToDevice,
-
-                OnError = onErrorGetData
+                OnError = onErrorGetData,
             };
 
-            // пытаемся подключиться
-            bool isOk = await tcpClient.ConnectAsync(device.IpAddress);
-
-            tcpClient.Close();
-
-            return isOk;
+            try
+            {
+                // пытаемся подключиться
+                return await tcpClient.ConnectAsync(device.IpAddress);
+            }
+            finally
+            {
+                tcpClient.Close();
+                tcpClient.Dispose();
+            }
         }
 
         #region Commands
 
         private bool CanConnect()
         {
-            bool isCancellationRequested = this.cancellationTokenSource is not null && this.cancellationTokenSource.IsCancellationRequested;
+            (bool ipAddressIsValid, _) = Common.Utils.IPAddressValidator.Validate(this.Settings.IpAddress);
 
-            var (ipAddressIsValid, validationMessage) = Common.Utils.IPAddressValidator.Validate(this.Settings.IpAddress);
+            bool result = string.IsNullOrWhiteSpace(this.Settings.IpAddress) == false && ipAddressIsValid;
 
-            bool result = isCancellationRequested == false && string.IsNullOrWhiteSpace(this.Settings.IpAddress) == false && ipAddressIsValid;
-
-            System.Diagnostics.Debug.WriteLine($"*** CanConnect: {result}");
+            this.logger.LogTrace("CanConnect: {Result}", result);
 
             return result;
         }
@@ -551,8 +1563,6 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
                 this.IsConnected = false;
 
-                this.communicatorTcpClient?.Close();
-
                 this.State = MainViewModelState.Ready;
 
                 return;
@@ -560,78 +1570,128 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
             this.logger.LogTrace("ConnectAsync");
 
-            this.State = MainViewModelState.Connecting;
+            // Всегда создаём новый источник отмены: старый мог быть уже отменён или освобождён.
+            this.cancellationTokenSource?.Dispose();
+            this.cancellationTokenSource = new CancellationTokenSource();
 
-            if (this.cancellationTokenSource == null || this.cancellationTokenSource.TryReset() == false)
-            {
-                this.cancellationTokenSource = new CancellationTokenSource();
-            }
+            this.State = MainViewModelState.Connecting;
 
             this.connectingViewModel = new ConnectingViewModel(this.logger, this.cancellationTokenSource, this.Settings.ConnectionWaitTimeout);
 
             this.connectingViewModel.StartTimers();
 
-            this.communicatorTcpClient = new CommunicatorTcpClient(this.logger, this.Settings, this.cancellationTokenSource.Token, this.connectingViewModel)
+            CommunicatorTcpClient client = new(this.logger, this.Settings, this.cancellationTokenSource.Token, this.connectingViewModel)
             {
                 OnConnect = this.OnConnect,
-
                 OnCancel = this.OnCancelConnecting,
-
-                OnError = this.OnErrorWhileConnectingOrGetData
+                OnError = this.OnErrorWhileConnectingOrGetData,
             };
+
+            this.communicatorTcpClient = client;
 
             this.ShowDialog(this.connectingViewModel);
 
-            await this.communicatorTcpClient.ConnectAsync();
+            bool connected = await client.ConnectAsync();
+
+            if (connected == false)
+            {
+                this.InvokeOnUiThread(() =>
+                {
+                    if (ReferenceEquals(this.Dialog, this.connectingViewModel))
+                    {
+                        this.Dialog = null;
+                    }
+
+                    if (this.State == MainViewModelState.Connecting)
+                    {
+                        this.State = MainViewModelState.Ready;
+                    }
+                });
+            }
         }
 
         private bool CanSaveDeviceConfig()
         {
-            return this.isConnected && this.communicatorTcpClient != null && (this.deviceConfig != this.newDeviceConfig | this.deviceRs485Config != this.newRs485Config);
+            if (this.isConnected == false || this.communicatorTcpClient is null)
+            {
+                return false;
+            }
+
+            return Equals(this.deviceConfig, this.newDeviceConfig) == false
+                || Equals(this.deviceRs485Config, this.newRs485Config) == false;
         }
 
         [RelayCommand(CanExecute = nameof(CanSaveDeviceConfig))]
         private async Task SaveDeviceConfigAsync()
         {
-            if (this.communicatorTcpClient == null)
+            CommunicatorTcpClient? client = this.communicatorTcpClient;
+
+            if (client is null)
             {
+                return;
+            }
+
+            if (this.newDeviceConfig is null || this.newRs485Config is null)
+            {
+                this.logger.LogWarning(Resources.Strings.NEW_DEVICE_SETTINGS_IS_NOT_DEFINED);
+                this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_IS_NOT_DEFINED);
+
+                return;
+            }
+
+            List<ValidationResult> validationResults = [];
+            ValidationContext validationContext = new(this.newDeviceConfig);
+
+            if (Validator.TryValidateObject(this.newDeviceConfig, validationContext, validationResults, validateAllProperties: true) == false)
+            {
+                string errors = string.Join(Environment.NewLine, validationResults.ConvertAll(r => r.ErrorMessage));
+
+                this.logger.LogWarning("New device configuration is invalid: {Errors}", errors);
+                this.ShowDialogMessage(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED, errors);
+
                 return;
             }
 
             this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_IS_SAVING);
 
-            if (this.newDeviceConfig == null || this.newRs485Config == null)
-            {
-                this.logger.LogWarning(Resources.Strings.NEW_DEVICE_SETTINGS_IS_NOT_DEFINED);
-                this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_IS_NOT_DEFINED);
-            }
-            else
-            {
-                bool result = await this.communicatorTcpClient.WriteDeviceConfig(this.newDeviceConfig, this.newRs485Config);
+            bool result = false;
 
-                // чтение конфигурации устройства
-                await this.ReadDeviceConfigAsync(this.communicatorTcpClient);
-
-                this.Dialog = null;
+            try
+            {
+                result = await client.WriteDeviceConfig(this.newDeviceConfig, this.newRs485Config);
 
                 if (result)
                 {
-                    this.logger.LogTrace(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
-                    this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
-                }
-                else
-                {
-                    this.logger.LogTrace(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED);
-                    this.ShowDialogMessage(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED);
+                    // чтение конфигурации устройства, чтобы показать фактически сохранённые значения
+                    await this.ReadDeviceConfigAsync(client);
                 }
             }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "Failed to write device configuration.");
+            }
+            finally
+            {
+                this.Dialog = null;
+            }
+
+            if (result)
+            {
+                this.logger.LogTrace(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
+                this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
+            }
+            else
+            {
+                this.logger.LogTrace(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED);
+                this.ShowDialogMessage(Resources.Strings.ERROR_OCCURED_NEW_DEVICE_SETTINGS_NOT_SAVED);
+            }
+
+            this.SaveDeviceConfigCommand.NotifyCanExecuteChanged();
         }
 
         private bool CanStartCheckDevices()
         {
-            bool isCancellationRequested = this.cancellationTokenSource is not null && this.cancellationTokenSource.IsCancellationRequested;
-
-            return isCancellationRequested == false && this.Devices.Count > 0;
+            return this.IsDevicesChecking == false && this.Devices.Count > 0;
         }
 
         [RelayCommand(CanExecute = nameof(CanStartCheckDevices), IncludeCancelCommand = true)]
@@ -650,47 +1710,49 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                     device.Status = string.Empty;
                 }
 
-                System.Collections.Concurrent.ConcurrentQueue<Device> queue = new System.Collections.Concurrent.ConcurrentQueue<Device>(this.Devices);
+                System.Collections.Concurrent.ConcurrentQueue<Device> queue = new(this.Devices);
                 int total = this.Devices.Count;
                 int completed = 0;
-                while (!queue.IsEmpty)
+
+                while (queue.IsEmpty == false)
                 {
                     if (token.IsCancellationRequested)
                     {
                         break;
                     }
 
-                    Device? device = new();
-
-                    if (queue.TryDequeue(out device))
+                    if (queue.TryDequeue(out Device? device) == false || device is null)
                     {
-                        completed = total - queue.Count;
+                        continue;
+                    }
 
-                        this.CheckingDevicesState = string.Format(
-                            this.Settings.SelectedCultureInfo,
-                            Common.Resources.UI_strings.Checking_devices_progress,
-                            completed,
-                            total,
-                            100.0d * completed / total
-                        );
+                    completed++;
 
-                        this.CheckingDevicesState += System.Environment.NewLine;
+                    this.CheckingDevicesState = string.Format(
+                        this.Settings.SelectedCultureInfo,
+                        Common.Resources.UI_strings.Checking_devices_progress,
+                        completed,
+                        total,
+                        100.0d * completed / total);
 
-                        this.CheckingDevicesState += string.Format(
-                            this.Settings.SelectedCultureInfo,
-                            Common.Resources.UI_strings.Checking_devices_state,
-                            device.Name,
-                            device.NumberOfConnectionAttemps + 1
-                        );
+                    this.CheckingDevicesState += Environment.NewLine;
 
-                        bool isOk = await this.GetDeviceInfoAsync(device, token);
+                    this.CheckingDevicesState += string.Format(
+                        this.Settings.SelectedCultureInfo,
+                        Common.Resources.UI_strings.Checking_devices_state,
+                        device.Name,
+                        device.NumberOfConnectionAttemps + 1);
 
-                        if (isOk == false)
+                    bool isOk = await this.GetDeviceInfoAsync(device, token);
+
+                    if (isOk == false)
+                    {
+                        // RetryCount — общее число попыток, а не число повторов после первой.
+                        if (token.IsCancellationRequested == false && device.NumberOfConnectionAttemps < this.Settings.RetryCount)
                         {
-                            if (device.NumberOfConnectionAttemps <= this.Settings.RetryCount)
-                            {
-                                queue.Enqueue(device);
-                            }
+                            completed--;
+
+                            queue.Enqueue(device);
                         }
                     }
                 }
@@ -721,62 +1783,122 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         [RelayCommand(CanExecute = nameof(CanPasteListFromClipboard))]
         private void PasteListFromClipboard()
         {
-            if (System.Windows.Clipboard.ContainsText(System.Windows.TextDataFormat.CommaSeparatedValue))
+            try
             {
-                IList<IList<string>>? list = null;
-
-                string csvData = string.Empty;
-
-                try
+                if (System.Windows.Clipboard.ContainsText() == false)
                 {
-                    csvData = System.Windows.Clipboard.GetText(System.Windows.TextDataFormat.CommaSeparatedValue);
+                    this.logger.LogWarning("PasteListFromClipboard: the clipboard does not contain text.");
 
-                    if (string.IsNullOrEmpty(csvData))
-                    {
-                        csvData = System.Windows.Clipboard.GetText(System.Windows.TextDataFormat.UnicodeText);
-
-                        list = Utils.TableHelper.ParseTable(csvData, '\t');
-                    }
-                    else
-                    {
-                        list = Utils.TableHelper.ParseTable(csvData, ';');
-                    }
-                }
-                catch (Exception e)
-                {
-                    this.logger.LogError(e, "Clipboard error");
+                    return;
                 }
 
-                if (list != null && list.Count > 0)
-                {
-                    this.Devices.Clear();
+                string text = System.Windows.Clipboard.GetText(System.Windows.TextDataFormat.UnicodeText);
 
-                    foreach (var item in list)
-                    {
-                        var (ipAddressIsValid, validationMessage) = Common.Utils.IPAddressValidator.Validate(item[1]);
+                this.LoadDevicesFromText(text);
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "Clipboard error");
+            }
+            finally
+            {
+                this.NotifyListCommandsCanExecuteChanged();
+            }
+        }
 
-                        if (ipAddressIsValid)
-                        {
-                            Model.Device device = new()
-                            {
-                                Name = item[0],
-                                IpAddress = item[1]
-                            };
+        /// <summary>
+        /// Загружает список устройств из текста (CSV/TSV).
+        /// </summary>
+        private void LoadDevicesFromText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                this.logger.LogWarning("LoadDevices: the text is empty.");
 
-                            this.Devices.Add(device);
-                        }
-                    }
-
-                    int skipped = list.Count - this.Devices.Count;
-                    string skippedMessage = skipped > 0 ? string.Format(System.Globalization.CultureInfo.CurrentCulture, Resources.Strings.SKIPPED_N_LINES, skipped) : ".";
-
-                    this.ShowDialogMessage(string.Format(System.Globalization.CultureInfo.CurrentCulture, Resources.Strings.LOADED_N_LINES, this.Devices.Count, skippedMessage));
-                }
+                return;
             }
 
-            this.ClearListCommand.NotifyCanExecuteChanged();
-            this.StartCheckDevicesCommand.NotifyCanExecuteChanged();
-            this.PasteListFromClipboardCommand.NotifyCanExecuteChanged();
+            char separator = DetectSeparator(text);
+
+            IList<IList<string>>? list;
+
+            try
+            {
+                list = Utils.TableHelper.ParseTable(text, separator);
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "LoadDevices: failed to parse the table.");
+
+                this.ShowDialogMessage(Resources.Strings.ERROR_OCCURED);
+
+                return;
+            }
+
+            if (list is null || list.Count == 0)
+            {
+                this.logger.LogWarning("LoadDevices: failed to parse the table.");
+
+                this.ShowDialogMessage(Resources.Strings.ERROR_OCCURED);
+
+                return;
+            }
+
+            this.Devices.Clear();
+
+            int skipped = 0;
+
+            foreach (IList<string> row in list)
+            {
+                if (row.Count < 2)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                string name = row[0].Trim();
+                string ipAddress = row[1].Trim();
+
+                (bool ipAddressIsValid, _) = Common.Utils.IPAddressValidator.Validate(ipAddress);
+
+                if (ipAddressIsValid == false)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                this.Devices.Add(new Model.Device
+                {
+                    Name = string.IsNullOrWhiteSpace(name) ? ipAddress : name,
+                    IpAddress = ipAddress,
+                });
+            }
+
+            string skippedMessage = skipped > 0
+                ? string.Format(CultureInfo.CurrentCulture, Resources.Strings.SKIPPED_N_LINES, skipped)
+                : ".";
+
+            this.ShowDialogMessage(string.Format(CultureInfo.CurrentCulture, Resources.Strings.LOADED_N_LINES, this.Devices.Count, skippedMessage));
+        }
+
+        private static char DetectSeparator(string text)
+        {
+            if (text.Contains('\t'))
+            {
+                return '\t';
+            }
+
+            if (text.Contains(';'))
+            {
+                return ';';
+            }
+
+            if (text.Contains(','))
+            {
+                return ',';
+            }
+
+            return '\t';
         }
 
         private bool CanCopyResultToClipboard()
@@ -787,16 +1909,38 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         [RelayCommand(CanExecute = nameof(CanCopyResultToClipboard))]
         private void CopyResultToClipboard()
         {
-#pragma warning disable CA1859 // Use concrete types when possible for improved performance
-            IList<IList<string>> stringData = new List<IList<string>>(this.Devices.Count);
-#pragma warning restore CA1859 // Use concrete types when possible for improved performance
-
-            // 8 columns: Name, IpAddress, DeviceName, NetLevel, NetMode, DeviceFirmwareVersion, DeviceFirmwareDate, NumberOfConnectionAttemps
-            List<string> fields = new List<string>(8);
-            foreach (var device in this.Devices)
+            try
             {
-                fields =
-                [
+                this.logger.LogTrace("Try copy result to clipboard");
+
+                List<IList<string>> table = this.BuildTable();
+
+                string csvData = Utils.TableHelper.ToCsvString(table);
+                string tabSeparatedData = Utils.TableHelper.ToString(table, Utils.TableHelper.TextColumnSeparator);
+
+                System.Windows.DataObject dataObject = new();
+                dataObject.SetData(System.Windows.DataFormats.CommaSeparatedValue, csvData);
+                dataObject.SetData(System.Windows.DataFormats.UnicodeText, tabSeparatedData);
+                // Копируем данные в буфер обмена сразу, чтобы объект не зависел от времени жизни DataObject.
+                System.Windows.Clipboard.SetDataObject(dataObject, copy: true);
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "Clipboard error");
+            }
+        }
+
+        private string BuildCsv() => Utils.TableHelper.ToCsvString(this.BuildTable());
+
+        private List<IList<string>> BuildTable()
+        {
+            // 8 columns: Name, IpAddress, DeviceName, NetLevel, NetMode, DeviceFirmwareVersion, DeviceFirmwareDate, NumberOfConnectionAttemps
+            List<IList<string>> rows = new(this.Devices.Count);
+
+            foreach (Device device in this.Devices)
+            {
+                rows.Add(new List<string>(8)
+                {
                     device.Name,
                     device.IpAddress,
                     device.DeviceName,
@@ -805,64 +1949,82 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                     device.DeviceFirmwareVersion,
                     device.DeviceFirmwareDate,
                     device.NumberOfConnectionAttemps.ToString(CultureInfo.InvariantCulture),
-                ];
-
-                stringData.Add(fields);
+                });
             }
 
-            string csvData = Utils.TableHelper.ToCsvString(stringData);
-
-            try
-            {
-                this.logger.LogTrace("Try copy result to clipboard");
-
-                // Convert the CSV text to a UTF-8 byte stream before adding it to the container object.
-                var bytes = System.Text.Encoding.UTF8.GetBytes(csvData);
-                var stream = new System.IO.MemoryStream(bytes);
-
-                System.Windows.Clipboard.SetData(System.Windows.DataFormats.CommaSeparatedValue, stream);
-
-                System.Windows.Clipboard.SetText(csvData, System.Windows.TextDataFormat.CommaSeparatedValue);
-                System.Windows.Clipboard.SetText(csvData.Replace(';', '\t'), System.Windows.TextDataFormat.UnicodeText);
-            }
-            catch (Exception e)
-            {
-                this.logger.LogError(e, "Clipboard error:");
-            }
+            return rows;
         }
 
         private bool CanPasteListFromFile()
         {
-            return this.isExcelConfigured;
+            return this.Devices.Count == 0 && this.IsDevicesChecking == false;
         }
 
         [RelayCommand(CanExecute = nameof(CanPasteListFromFile))]
         private void PasteListFromFile()
         {
-            this.ClearListCommand.NotifyCanExecuteChanged();
-            this.StartCheckDevicesCommand.NotifyCanExecuteChanged();
+            Microsoft.Win32.OpenFileDialog dialog = new()
+            {
+                Filter = "CSV/Text (*.csv;*.txt)|*.csv;*.txt|All files (*.*)|*.*",
+                CheckFileExists = true,
+                Multiselect = false,
+            };
+
+            if (dialog.ShowDialog() != true)
+            {
+                return;
+            }
+
+            try
+            {
+                this.LoadDevicesFromText(File.ReadAllText(dialog.FileName));
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "Failed to read the devices list from file {FileName}.", dialog.FileName);
+
+                this.ShowDialogMessage($"{Resources.Strings.ERROR_OCCURED}: {e.Message}");
+            }
+            finally
+            {
+                this.NotifyListCommandsCanExecuteChanged();
+            }
         }
 
         private bool CanWriteResultToFile()
         {
-            return this.isExcelConfigured && this.Devices.Count > 0 && this.isDevicesChecked;
+            return this.Devices.Count > 0 && this.isDevicesChecked;
         }
 
         [RelayCommand(CanExecute = nameof(CanWriteResultToFile))]
         private void WriteResultToFile()
         {
-            throw new NotImplementedException();
-        }
+            Microsoft.Win32.SaveFileDialog dialog = new()
+            {
+                Filter = "CSV (*.csv)|*.csv|All files (*.*)|*.*",
+                DefaultExt = "csv",
+                FileName = "devices.csv",
+                AddExtension = true,
+                OverwritePrompt = true,
+            };
 
-        private bool CanSetupExcel()
-        {
-            return true;
-        }
+            if (dialog.ShowDialog() != true)
+            {
+                return;
+            }
 
-        [RelayCommand(CanExecute = nameof(CanSetupExcel))]
-        private void SetupExcel()
-        {
-            this.isExcelConfigured = true;
+            try
+            {
+                File.WriteAllText(dialog.FileName, this.BuildCsv(), System.Text.Encoding.UTF8);
+
+                this.logger.LogInformation("Check results saved to {FileName}.", dialog.FileName);
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "Failed to save the check results to file {FileName}.", dialog.FileName);
+
+                this.ShowDialogMessage($"{Resources.Strings.ERROR_OCCURED}: {e.Message}");
+            }
         }
 
         private bool CanClearList()
@@ -875,13 +2037,7 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         {
             this.Devices.Clear();
 
-            this.ClearListCommand.NotifyCanExecuteChanged();
-            this.StartCheckDevicesCommand.NotifyCanExecuteChanged();
-
-            this.CopyResultToClipboardCommand.NotifyCanExecuteChanged();
-            this.WriteResultToFileCommand.NotifyCanExecuteChanged();
-
-            this.PasteListFromClipboardCommand.NotifyCanExecuteChanged();
+            this.NotifyListCommandsCanExecuteChanged();
         }
 
         #endregion
@@ -904,7 +2060,7 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         public string ConnectCommandHeader => this.state switch
         {
             MainViewModelState.Ready => Resources.Strings.CONNECT_COMMAND_HEADER,
-            MainViewModelState.Connecting or MainViewModelState.Connected => Resources.Strings.DISCONNECT_COMMAND_HEADER,
+            MainViewModelState.Connecting or MainViewModelState.Connected or MainViewModelState.CheckingDevice => Resources.Strings.DISCONNECT_COMMAND_HEADER,
             MainViewModelState.Cancelling => Resources.UI_strings.IS_CANCELLING_COMMAND_HEADER,
             _ => Resources.Strings.CONNECT_COMMAND_HEADER,
         };
@@ -930,15 +2086,18 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         {
             this.logger.LogTrace("Dispose");
 
-            this.ShowDialogMessage("Завершение работы приложения ...");
+            this.cancellationTokenSource?.Cancel();
 
             this.Settings.PropertyChanged -= this.Settings_PropertyChanged;
 
-            this.connectingViewModel?.Dispose();
+            // Отписываем обработчики от моделей конфигурации.
+            this.NewDeviceConfig = null;
+            this.NewRs485Config = null;
 
-            this.cancellationTokenSource?.Dispose();
-
-            this.communicatorTcpClient?.Dispose();
+            this.DisposeConnectingViewModel();
+            this.DisposeNetLevelCheckTimer();
+            this.StopTextCommandPolling();
+            this.CloseAndDisposeClient();
 
             GC.SuppressFinalize(this);
         }
