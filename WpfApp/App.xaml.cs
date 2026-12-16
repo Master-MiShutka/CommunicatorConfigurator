@@ -121,15 +121,29 @@ namespace TMP.Work.CommunicatorPSDTU.UI.Wpf
                 logFileName = "CommunicatorPSDTU_journal.log";
             }
 
-            loggerProvider = new TextFileLoggerProvider(logFileName) { MinLevel = logLevel };
-
-            this.loggerFactory = LoggerFactory.Create(builder =>
+            try
             {
-                builder.SetMinimumLevel(LogLevel.Trace);
-                builder.AddProvider(loggerProvider);
-            });
+                loggerProvider = new TextFileLoggerProvider(logFileName) { MinLevel = logLevel };
 
-            logger = this.loggerFactory.CreateLogger(LOGGER_NAME);
+                this.loggerFactory = LoggerFactory.Create(builder =>
+                {
+                    builder.SetMinimumLevel(LogLevel.Trace);
+                    builder.AddProvider(loggerProvider);
+                });
+
+                logger = this.loggerFactory.CreateLogger(LOGGER_NAME);
+            }
+            catch (Exception ex)
+            {
+                // Ошибка открытия файла журнала (занятый файл, нет прав) не должна
+                // мешать запуску приложения.
+                logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+                logger.LogError(ex, "Failed to initialize file logger.");
+                this.loggerFactory?.Dispose();
+                this.loggerFactory = null;
+                loggerProvider?.Dispose();
+                loggerProvider = null;
+            }
 
             logger.LogTrace("App OnStartup");
             logger.LogTrace("Log level: {Level}", logLevel);

@@ -53,7 +53,8 @@ namespace TMP.Work.CommunicatorPSDTU.Common.Model
         #region overrides
         public override string ToString()
         {
-            return $"APN:'{this.Apn}', '{this.Login}':'{this.Password}', port:{this.Port}, watchdog: {this.WatchdogTimer}";
+            string password = string.IsNullOrEmpty(this.Password) ? string.Empty : "***";
+            return $"APN:'{this.Apn}', '{this.Login}':'{password}', port:{this.Port}, watchdog: {this.WatchdogTimer}";
         }
 
         public override int GetHashCode() => HashCode.Combine(this.Apn, this.Login, this.Password, this.Port, this.WatchdogTimer);

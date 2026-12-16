@@ -1,6 +1,8 @@
 namespace TMP.Work.CommunicatorPSDTU.Common;
 
 using System;
+using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -85,7 +87,9 @@ public partial class CommunicatorTcpClient : IDisposable
 
     private TimeSpan SendTimeout => TimeSpan.FromSeconds(Math.Clamp((int)this.appSettings.SendOrReceiveTimeout, 1, ushort.MaxValue));
 
-    private TimeSpan ReceiveTimeout => TimeSpan.FromSeconds(this.appSettings.SendOrReceiveTimeout);
+    private TimeSpan ReceiveTimeout => TimeSpan.FromSeconds(Math.Clamp((int)this.appSettings.SendOrReceiveTimeout, 1, ushort.MaxValue));
+
+    private TimeSpan ConnectionTimeout => TimeSpan.FromSeconds(Math.Clamp((int)this.appSettings.ConnectionWaitTimeout, 1, ushort.MaxValue));
 
     private async Task<(int SendedBytesCount, Exception? LastException)> TrySendDataAsync(ArraySegment<byte> request, Action<string> uiCallback)
     {
@@ -98,7 +102,12 @@ public partial class CommunicatorTcpClient : IDisposable
             return (-1, new InvalidOperationException("TCP client is not connected."));
         }
 
-        for (int currentAttempt = 1; currentAttempt <= this.RetryCount; currentAttempt++)
+        // Запись 0x10 нельзя повторять: если таймаут сработал после фактической
+        // доставки, повтор может применить конфигурацию дважды.
+        bool canRetry = request.Count < 2 || request[1] != 0x10;
+        int attempts = canRetry ? this.RetryCount : 1;
+
+        for (int currentAttempt = 1; currentAttempt <= attempts; currentAttempt++)
         {
             this.logger.LogTrace("Send: Attempt #{CurrentAttempt}", currentAttempt);
 
@@ -116,7 +125,23 @@ public partial class CommunicatorTcpClient : IDisposable
 
             try
             {
-                int sendedBytesCount = await this.tcpClient.Client.SendAsync(request, attemptCts.Token).ConfigureAwait(false);
+                int sendedBytesCount = 0;
+
+                // SendAsync может записать только часть буфера; остаток отправляем
+                // повторно, иначе устройство получит обрезанный кадр.
+                while (sendedBytesCount < request.Count)
+                {
+                    int sent = await this.tcpClient.Client
+                        .SendAsync(request.Slice(sendedBytesCount), attemptCts.Token)
+                        .ConfigureAwait(false);
+
+                    if (sent <= 0)
+                    {
+                        throw new IOException("The socket returned 0 bytes while sending.");
+                    }
+
+                    sendedBytesCount += sent;
+                }
 
                 return (sendedBytesCount, null);
             }
@@ -133,12 +158,22 @@ public partial class CommunicatorTcpClient : IDisposable
 
                 uiCallback($"{Common.Resources.UI_strings.SendingData} {Common.Resources.UI_strings.Pause}");
 
+                if (canRetry == false)
+                {
+                    return (-1, oce);
+                }
+
                 await Task.Delay(this.appSettings.DelayBetweenRetries, this.cancellationToken).ConfigureAwait(false);
             }
             catch (SocketException se)
             {
                 this.logger.LogWarning(se, "TrySendData: Network error");
                 lastException = se;
+
+                if (canRetry == false)
+                {
+                    return (-1, se);
+                }
 
                 await Task.Delay(this.appSettings.DelayBetweenRetries, this.cancellationToken).ConfigureAwait(false);
             }
@@ -200,9 +235,20 @@ public partial class CommunicatorTcpClient : IDisposable
 
         try
         {
+            await this.DrainAvailableInputAsync().ConfigureAwait(false);
+
             Array.Clear(this.buffer, 0, this.buffer.Length);
 
-            this.logger.LogTrace("ReceiveData: Attempt to send > {Count}", Convert.ToHexString(request));
+            bool isWriteRequest = request.Count >= 2 && request[1] == 0x10;
+
+            if (isWriteRequest)
+            {
+                this.logger.LogTrace("ReceiveData: configuration write request ({Count} bytes) is not logged.", request.Count);
+            }
+            else
+            {
+                this.logger.LogTrace("ReceiveData: Attempt to send > {Count}", Convert.ToHexString(request));
+            }
 
             (int sendedBytesCount, Exception? lastException) = await this.TrySendDataAsync(request, uiCallback).ConfigureAwait(false);
 
@@ -265,29 +311,85 @@ public partial class CommunicatorTcpClient : IDisposable
                 using CancellationTokenSource attemptCts = CancellationTokenSource.CreateLinkedTokenSource(this.cancellationToken);
                 attemptCts.CancelAfter(attemptReceiveTimeout);
 
+                int totalReceived = 0;
+
                 try
                 {
-                    int received = await this.tcpClient.Client.ReceiveAsync(this.buffer, attemptCts.Token).ConfigureAwait(false);
+                    // Ответ может прийти несколькими TCP-сегментами. Для 0x03/0x11
+                    // полная длина определяется байтом количества данных, для 0x10
+                    // ответ всегда 8 байт, для исключения — 5 байт.
+                    while (true)
+                    {
+                        int received = await this.tcpClient.Client
+                            .ReceiveAsync(this.buffer.AsMemory(totalReceived, this.buffer.Length - totalReceived), attemptCts.Token)
+                            .ConfigureAwait(false);
+
+                        if (received == 0)
+                        {
+                            this.logger.LogWarning("ReceiveData: the remote side closed the connection.");
+
+                            return -1;
+                        }
+
+                        totalReceived += received;
+
+                        int expectedLength = GetExpectedResponseLength(this.buffer, totalReceived);
+
+                        if (expectedLength < 0)
+                        {
+                            // Заголовок ещё не получен полностью — продолжаем читать.
+                            continue;
+                        }
+
+                        if (expectedLength == 0)
+                        {
+                            // Неизвестная функция: не можем определить длину, считаем
+                            // полученный сегмент ответом (поведение для совместимости).
+                            break;
+                        }
+
+                        if (expectedLength > this.buffer.Length)
+                        {
+                            this.logger.LogError(
+                                "ReceiveData: declared response length {Expected} exceeds buffer {BufferSize}.",
+                                expectedLength,
+                                this.buffer.Length);
+
+                            return -1;
+                        }
+
+                        if (totalReceived < expectedLength)
+                        {
+                            continue;
+                        }
+
+                        if (totalReceived > expectedLength)
+                        {
+                            this.logger.LogWarning(
+                                "ReceiveData: received {Received} bytes, expected {Expected}; extra bytes belong to a later response.",
+                                totalReceived,
+                                expectedLength);
+
+                            totalReceived = expectedLength;
+                        }
+
+                        break;
+                    }
 
                     if (this.tcpClient.Client.Available > 0)
                     {
                         this.logger.LogWarning("Still available {Available} bytes after receive.", this.tcpClient.Client.Available);
                     }
 
-                    if (received == 0)
-                    {
-                        this.logger.LogWarning("ReceiveData: the remote side closed the connection.");
-                    }
-
                     this.logger.LogTrace(
                         "Received {Received} bytes : {BytesArrayAsHex}, number of attempts: {Attempts}",
-                        received,
-                        Convert.ToHexString(this.buffer, 0, received),
+                        totalReceived,
+                        Convert.ToHexString(this.buffer, 0, totalReceived),
                         currentAttempt);
 
-                    this.LastRequestSucceeded = received > 0;
+                    this.LastRequestSucceeded = totalReceived > 0;
 
-                    return received;
+                    return totalReceived;
                 }
                 catch (OperationCanceledException) when (this.cancellationToken.IsCancellationRequested)
                 {
@@ -302,12 +404,24 @@ public partial class CommunicatorTcpClient : IDisposable
 
                     uiCallback($"{Common.Resources.UI_strings.GettingData} {Common.Resources.UI_strings.Pause}");
 
+                    if (totalReceived > 0)
+                    {
+                        // Часть кадра уже прочитана; повторная отправка запроса
+                        // могла бы склеить старый и новый ответы.
+                        return -1;
+                    }
+
                     await Task.Delay(this.appSettings.DelayBetweenRetries, this.cancellationToken).ConfigureAwait(false);
                 }
                 catch (SocketException se)
                 {
                     this.logger.LogWarning(se, "ReceiveData: Network error");
                     lastException = se;
+
+                    if (totalReceived > 0)
+                    {
+                        return -1;
+                    }
 
                     await Task.Delay(this.appSettings.DelayBetweenRetries, this.cancellationToken).ConfigureAwait(false);
                 }
@@ -334,6 +448,78 @@ public partial class CommunicatorTcpClient : IDisposable
             this.logger.LogCritical(e, "SendRequestAndReceiveDataAsync: An error occurred.");
 
             return -1;
+        }
+    }
+
+    /// <summary>
+    /// Возвращает полную длину ответа Modbus RTU по уже прочитанному заголовку.
+    /// -1 — заголовок ещё не полон, 0 — функция неизвестна (длина не определяется).
+    /// </summary>
+    private static int GetExpectedResponseLength(byte[] data, int received)
+    {
+        if (received < 2)
+        {
+            return -1;
+        }
+
+        byte function = data[1];
+
+        if ((function & 0x80) != 0)
+        {
+            return 5;
+        }
+
+        if (function == 0x10)
+        {
+            return 8;
+        }
+
+        if (function is 0x03 or 0x11)
+        {
+            if (received < 3)
+            {
+                return -1;
+            }
+
+            return 3 + data[2] + 2;
+        }
+
+        return 0;
+    }
+
+    private async Task DrainAvailableInputAsync()
+    {
+        if (this.tcpClient.Connected == false || this.tcpClient.Client.Available == 0)
+        {
+            return;
+        }
+
+        byte[] drain = new byte[Math.Min(this.buffer.Length, Math.Max(1, this.tcpClient.Client.Available))];
+        using CancellationTokenSource drainCts = CancellationTokenSource.CreateLinkedTokenSource(this.cancellationToken);
+        drainCts.CancelAfter(TimeSpan.FromMilliseconds(100));
+
+        try
+        {
+            while (this.tcpClient.Client.Available > 0)
+            {
+                int received = await this.tcpClient.Client
+                    .ReceiveAsync(drain.AsMemory(), drainCts.Token)
+                    .ConfigureAwait(false);
+
+                if (received <= 0)
+                {
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Поздний ответ не успел прийти за 100 мс — следующий запрос
+            // всё равно начнёт обмен с чистым буфером.
+        }
+        catch (SocketException)
+        {
+            // Сокет всё равно будет проверен основным запросом.
         }
     }
 
@@ -407,12 +593,12 @@ public partial class CommunicatorTcpClient : IDisposable
                 targetHost,
                 SETUP_PORT);
 
-            this.connectingViewModel?.ResetTimeout(this.appSettings.ConnectionWaitTimeout);
+            this.connectingViewModel?.ResetTimeout((ushort)Math.Clamp((int)this.appSettings.ConnectionWaitTimeout, 1, ushort.MaxValue));
 
             try
             {
                 using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(this.cancellationToken);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(this.appSettings.ConnectionWaitTimeout));
+                timeoutCts.CancelAfter(this.ConnectionTimeout);
 
                 await this.tcpClient.ConnectAsync(targetHost, SETUP_PORT, timeoutCts.Token);
 
@@ -555,9 +741,15 @@ public partial class CommunicatorTcpClient : IDisposable
 
         string normalized = command.Trim();
 
-        if (normalized.Length > 160)
+        // Устройство обрезает строку до 128 байт вместе с CRLF.
+        if (normalized.Length > 126)
         {
-            return TextCommandResult.Fail(normalized, "command is too long (max 160 bytes)");
+            return TextCommandResult.Fail(normalized, "command is too long (max 126 bytes)");
+        }
+
+        if (normalized.Any(character => character > 0x7F))
+        {
+            return TextCommandResult.Fail(normalized, "command must contain ASCII characters only");
         }
 
         if (normalized.IndexOfAny(['\r', '\n']) >= 0)
@@ -598,11 +790,21 @@ public partial class CommunicatorTcpClient : IDisposable
 
             this.logger.LogTrace("TXT > {Command}", normalized);
 
-            int sent = await this.tcpClient.Client.SendAsync(new ArraySegment<byte>(request), timeoutCts.Token).ConfigureAwait(false);
+            int sent = 0;
 
-            if (sent != request.Length)
+            while (sent < request.Length)
             {
-                return TextCommandResult.Fail(normalized, $"sent only {sent} of {request.Length} bytes");
+                int chunk = await this.tcpClient.Client
+                    .SendAsync(new ArraySegment<byte>(request, sent, request.Length - sent), timeoutCts.Token)
+                    .ConfigureAwait(false);
+
+                if (chunk <= 0)
+                {
+                    this.IsTextSession = false;
+                    return TextCommandResult.Fail(normalized, "socket closed while sending the command");
+                }
+
+                sent += chunk;
             }
 
             string response = await this.ReadTextResponseAsync(timeoutCts.Token).ConfigureAwait(false);
@@ -613,22 +815,26 @@ public partial class CommunicatorTcpClient : IDisposable
         }
         catch (OperationCanceledException) when (this.cancellationToken.IsCancellationRequested || cancellationToken.IsCancellationRequested)
         {
+            this.IsTextSession = false;
             return TextCommandResult.Fail(normalized, "cancelled");
         }
         catch (OperationCanceledException)
         {
+            this.IsTextSession = false;
             this.logger.LogWarning("TXT: command '{Command}' timed out.", normalized);
 
             return TextCommandResult.Fail(normalized, "timeout");
         }
         catch (SocketException se)
         {
+            this.IsTextSession = false;
             this.logger.LogWarning(se, "TXT: network error while executing '{Command}'.", normalized);
 
             return TextCommandResult.Fail(normalized, $"{se.SocketErrorCode}: {se.Message}");
         }
         catch (Exception e)
         {
+            this.IsTextSession = false;
             this.logger.LogError(e, "TXT: error while executing '{Command}'.", normalized);
 
             return TextCommandResult.Fail(normalized, e.Message);
@@ -659,21 +865,26 @@ public partial class CommunicatorTcpClient : IDisposable
 
             if (response.Length >= 2 && response[^2] == '\r' && response[^1] == '\n')
             {
-                // ATRAW/LOG могут отдать ответ несколькими пакетами. Дадим короткий
-                // шанс дойти продолжению, не задерживая обычные команды.
-                await Task.Delay(20, cancellationToken).ConfigureAwait(false);
-
-                while (this.tcpClient.Client.Available > 0 && response.Length < 8192)
+                // ATRAW/LOG/URCLOG могут отдать ответ несколькими пакетами, а первая
+                // строка уже заканчиваться CRLF. Ждём короткую паузу в линии и
+                // дочитываем продолжение, пока данные действительно приходят.
+                do
                 {
-                    int extra = await this.tcpClient.Client.ReceiveAsync(this.textBuffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(100, cancellationToken).ConfigureAwait(false);
 
-                    if (extra <= 0)
+                    while (this.tcpClient.Client.Available > 0 && response.Length < 8192)
                     {
-                        break;
-                    }
+                        int extra = await this.tcpClient.Client.ReceiveAsync(this.textBuffer.AsMemory(), cancellationToken).ConfigureAwait(false);
 
-                    response.Append(Encoding.ASCII.GetString(this.textBuffer, 0, extra));
+                        if (extra <= 0)
+                        {
+                            break;
+                        }
+
+                        response.Append(Encoding.ASCII.GetString(this.textBuffer, 0, extra));
+                    }
                 }
+                while (this.tcpClient.Client.Available > 0 && response.Length < 8192);
 
                 break;
             }
@@ -844,7 +1055,7 @@ public partial class CommunicatorTcpClient : IDisposable
         {
             this.answerParser.ParseConfig(this.buffer.AsSpan(0, receivedBytes), ref result);
 
-            this.logger.LogTrace("ReadConfig configuration: {Config}.", result);
+            this.logger.LogTrace("ReadConfig: configuration received ({Length} bytes).", receivedBytes);
         }
         else
         {

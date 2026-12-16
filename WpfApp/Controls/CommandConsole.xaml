@@ -159,7 +159,9 @@
             <WrapPanel>
                 <Border Style="{StaticResource DiagnosticCardStyle}">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource DiagnosticCardTitleStyle}" Text="Состояние и устройство" />
+                        <TextBlock
+                            Style="{StaticResource DiagnosticCardTitleStyle}"
+                            Text="{Binding Diagnostics_group_status, Mode=OneWay, Source={StaticResource LocUiStrings}}" />
                         <ItemsControl
                             ItemTemplate="{StaticResource DiagnosticSectionTemplate}"
                             ItemsSource="{Binding DiagnosticLeftSections}" />
@@ -168,7 +170,9 @@
 
                 <Border Style="{StaticResource DiagnosticCardStyle}">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource DiagnosticCardTitleStyle}" Text="Счётчики" />
+                        <TextBlock
+                            Style="{StaticResource DiagnosticCardTitleStyle}"
+                            Text="{Binding Diagnostics_group_counters, Mode=OneWay, Source={StaticResource LocUiStrings}}" />
                         <ItemsControl
                             ItemTemplate="{StaticResource DiagnosticSectionTemplate}"
                             ItemsSource="{Binding DiagnosticCenterSections}" />
@@ -177,7 +181,9 @@
 
                 <Border Style="{StaticResource DiagnosticCardStyle}">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource DiagnosticCardTitleStyle}" Text="Соединения" />
+                        <TextBlock
+                            Style="{StaticResource DiagnosticCardTitleStyle}"
+                            Text="{Binding Diagnostics_group_connections, Mode=OneWay, Source={StaticResource LocUiStrings}}" />
                         <ItemsControl
                             ItemTemplate="{StaticResource DiagnosticSectionTemplate}"
                             ItemsSource="{Binding DiagnosticRightSections}" />

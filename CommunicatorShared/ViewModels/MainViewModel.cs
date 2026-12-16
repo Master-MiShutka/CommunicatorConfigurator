@@ -1,4 +1,4 @@
-﻿namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
+namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 {
     using System;
     using System.Collections.Generic;
@@ -117,6 +117,9 @@
         [Notify(set: Setter.Private)] private string textUrcs = string.Empty;
         [Notify(set: Setter.Private)] private string textConnectionStatus = string.Empty;
 
+        [Notify(set: Setter.Private)]
+        private Model.DiagnosticValueStatus textConnectionStatusKind = Model.DiagnosticValueStatus.Normal;
+
         public ObservableCollection<Model.DiagnosticSection> DiagnosticLeftSections { get; } = [];
 
         public ObservableCollection<Model.DiagnosticSection> DiagnosticCenterSections { get; } = [];
@@ -131,6 +134,8 @@
         private int isTextCommandPollRunning;
 
         private int textCommandPollCounter;
+
+        private int textPollingGeneration;
 
         private const int TextCommandPollIntervalMs = 2_000;
 
@@ -295,6 +300,7 @@
 
                     this.IsTextCommandDevice = false;
                     this.TextConnectionStatus = string.Empty;
+                    this.textConnectionStatusKind = Model.DiagnosticValueStatus.Normal;
                     this.DiagnosticLeftSections.Clear();
                     this.DiagnosticCenterSections.Clear();
                     this.DiagnosticRightSections.Clear();
@@ -361,6 +367,7 @@
             this.OnPropertyChanged(nameof(this.Message));
 
             this.InvokeOnUiThread(this.ConnectCommand.NotifyCanExecuteChanged);
+            this.InvokeOnUiThread(this.SaveDeviceConfigCommand.NotifyCanExecuteChanged);
             this.NotifyTextCommandsCanExecuteChanged();
             this.InvokeOnUiThread(this.SaveDiagnosticsCommand.NotifyCanExecuteChanged);
         }
@@ -437,67 +444,96 @@
 
             // Проверка текстового канала не должна задерживать подключение:
             // PING выполняется в фоне уже после перехода в Connected.
-            _ = Task.Run(this.ProbeTextChannelAndStartPollingAsync);
+            int generation = Interlocked.Increment(ref this.textPollingGeneration);
+
+            _ = Task.Run(() => this.ProbeTextChannelAndStartPollingAsync(generation));
         }
 
-        private void SetTextConnectionStatus(string value)
+        private void SetTextConnectionStatus(
+            string value,
+            Model.DiagnosticValueStatus status = Model.DiagnosticValueStatus.Normal)
         {
             this.InvokeOnUiThread(() =>
             {
                 this.TextConnectionStatus = value;
+                this.textConnectionStatusKind = status;
                 this.RebuildDiagnosticsTables();
             });
         }
 
-        private async Task ProbeTextChannelAndStartPollingAsync()
+        private bool IsCurrentTextSession(CommunicatorTcpClient client, int generation)
+        {
+            return generation == Volatile.Read(ref this.textPollingGeneration)
+                && ReferenceEquals(this.communicatorTcpClient, client)
+                && this.State == MainViewModelState.Connected
+                && this.IsTextCommandDevice;
+        }
+
+        private async Task ProbeTextChannelAndStartPollingAsync(int generation)
         {
             CommunicatorTcpClient? client = this.communicatorTcpClient;
 
-            if (client is null)
+            if (client is null || this.IsCurrentTextSession(client, generation) == false)
             {
                 return;
             }
 
-            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_checking);
+            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_checking, Model.DiagnosticValueStatus.Warning);
 
-            if (await client.EnsureTextSessionAsync().ConfigureAwait(false) == false)
+            try
             {
-                this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+                if (await client.EnsureTextSessionAsync().ConfigureAwait(false) == false)
+                {
+                    if (this.IsCurrentTextSession(client, generation))
+                    {
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost, Model.DiagnosticValueStatus.Error);
+                    }
 
-                return;
-            }
+                    return;
+                }
 
-            bool isAvailable = await this.TryEnableTextCommandsAsync(client).ConfigureAwait(false);
+                if (this.IsCurrentTextSession(client, generation) == false)
+                {
+                    return;
+                }
 
-            if (isAvailable == false)
-            {
-                this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+                bool isAvailable = await this.TryEnableTextCommandsAsync(client).ConfigureAwait(false);
+
+                if (this.IsCurrentTextSession(client, generation) == false)
+                {
+                    return;
+                }
+
+                if (isAvailable == false)
+                {
+                    // Не запускаем циклический reconnect, если канал команд
+                    // действительно недоступен: это мешает бинарным операциям.
+                    this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost, Model.DiagnosticValueStatus.Error);
+                    return;
+                }
+
+                this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok, Model.DiagnosticValueStatus.Good);
 
                 this.textCommandTimer = new System.Threading.Timer(
                     callback: this.TextCommandPollTimerCallback,
-                    state: null,
+                    state: generation,
                     dueTime: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs),
                     period: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs));
-
-                return;
             }
-
-            if (this.IsTextCommandDevice == false || this.communicatorTcpClient is null)
+            catch (Exception e)
             {
-                return;
+                this.logger.LogError(e, "Text command channel probe failed.");
+
+                if (this.IsCurrentTextSession(client, generation))
+                {
+                    this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost, Model.DiagnosticValueStatus.Error);
+                }
             }
-
-            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok);
-
-            this.textCommandTimer = new System.Threading.Timer(
-                callback: this.TextCommandPollTimerCallback,
-                state: null,
-                dueTime: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs),
-                period: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs));
         }
 
         private void StopTextCommandPolling()
         {
+            Interlocked.Increment(ref this.textPollingGeneration);
             this.textCommandTimer?.Dispose();
             this.textCommandTimer = null;
 
@@ -506,6 +542,13 @@
 
         private void TextCommandPollTimerCallback(object? state)
         {
+            int generation = state is int value ? value : 0;
+
+            if (generation != Volatile.Read(ref this.textPollingGeneration))
+            {
+                return;
+            }
+
             if (Interlocked.Exchange(ref this.isTextCommandPollRunning, 1) == 1)
             {
                 return;
@@ -513,32 +556,47 @@
 
             _ = Task.Run(async () =>
             {
+                CommunicatorTcpClient? client = null;
+
                 try
                 {
-                    CommunicatorTcpClient? client = this.communicatorTcpClient;
+                    client = this.communicatorTcpClient;
 
-                    if (client is null || client.Connected == false)
+                    if (client is null
+                        || client.Connected == false
+                        || this.IsCurrentTextSession(client, generation) == false)
                     {
-                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+                        return;
+                    }
+
+                    this.SetTextConnectionStatus("PING...", Model.DiagnosticValueStatus.Warning);
+
+                    if (await client.EnsureTextSessionAsync().ConfigureAwait(false) == false)
+                    {
+                        if (this.IsCurrentTextSession(client, generation))
+                        {
+                            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost, Model.DiagnosticValueStatus.Error);
+                        }
 
                         return;
                     }
 
-                    this.SetTextConnectionStatus("PING...");
-
-                    if (await client.EnsureTextSessionAsync().ConfigureAwait(false) == false)
+                    if (this.IsCurrentTextSession(client, generation) == false)
                     {
-                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
-
                         return;
                     }
 
                     TextCommandResult ping = await client.ExecuteTextCommandAsync("PING").ConfigureAwait(false);
 
+                    if (this.IsCurrentTextSession(client, generation) == false)
+                    {
+                        return;
+                    }
+
                     if (ping.IsSuccess == false
                         || ping.Payload.Contains("pong", StringComparison.OrdinalIgnoreCase) == false)
                     {
-                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost, Model.DiagnosticValueStatus.Error);
 
                         this.logger.LogWarning("Diagnostics PING failed: {Error}", ping.Error ?? ping.Response);
 
@@ -548,7 +606,7 @@
                         return;
                     }
 
-                    this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok);
+                    this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok, Model.DiagnosticValueStatus.Good);
 
                     int counter = Interlocked.Increment(ref this.textCommandPollCounter);
 
@@ -565,35 +623,54 @@
 
                     string command = pollCommands[(counter - 1) % pollCommands.Length];
 
-                    this.SetTextConnectionStatus($"{command}...");
+                    this.SetTextConnectionStatus($"{command}...", Model.DiagnosticValueStatus.Warning);
 
                     TextCommandResult result = await client.ExecuteTextCommandAsync(command).ConfigureAwait(false);
+
+                    if (this.IsCurrentTextSession(client, generation) == false)
+                    {
+                        return;
+                    }
 
                     this.ApplyTextCommandResult(command, result);
                     this.ApplyDiagnosticsSignalFields(command, result);
 
                     if (result.IsSuccess == false)
                     {
-                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+                        if (string.IsNullOrEmpty(result.Response))
+                        {
+                            // Транспортный сбой: ответа нет, сессию нужно пересоздать.
+                            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost, Model.DiagnosticValueStatus.Error);
+                            client.InvalidateTextSession();
+                        }
+                        else
+                        {
+                            // ERR ... — это ответ устройства, связь при этом жива.
+                            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok, Model.DiagnosticValueStatus.Good);
+                        }
 
-                        client.InvalidateTextSession();
-
-                        this.logger.LogWarning("Diagnostics command {Command} failed: {Error}", command, result.Error);
+                        this.logger.LogWarning("Diagnostics command {Command} returned error: {Error}", command, result.Error);
                     }
                     else
                     {
-                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok);
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_ok, Model.DiagnosticValueStatus.Good);
                     }
                 }
                 catch (Exception e)
                 {
-                    this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+                    if (client is not null && this.IsCurrentTextSession(client, generation))
+                    {
+                        this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost, Model.DiagnosticValueStatus.Error);
+                    }
 
                     this.logger.LogError(e, "Text command polling failed.");
                 }
                 finally
                 {
-                    Volatile.Write(ref this.isTextCommandPollRunning, 0);
+                    if (generation == Volatile.Read(ref this.textPollingGeneration))
+                    {
+                        Volatile.Write(ref this.isTextCommandPollRunning, 0);
+                    }
                 }
             });
         }
@@ -741,18 +818,12 @@
             (List<KeyValuePair<string, string>> uartRs485, List<KeyValuePair<string, string>> uartModem) = SplitUart(this.TextUart);
 
             string connectionText = string.IsNullOrWhiteSpace(this.TextConnectionStatus)
-                ? "нет данных"
+                ? DiagnosticText.Translate("нет данных")
                 : this.TextConnectionStatus;
 
-            Model.DiagnosticValueStatus connectionStatus =
-                connectionText.Contains("Нет", StringComparison.OrdinalIgnoreCase)
-                || connectionText.Contains("Offline", StringComparison.OrdinalIgnoreCase)
-                    ? Model.DiagnosticValueStatus.Error
-                    : connectionText.Contains("PING", StringComparison.OrdinalIgnoreCase)
-                      || connectionText.Contains("Проверка", StringComparison.OrdinalIgnoreCase)
-                      || connectionText.Contains("Checking", StringComparison.OrdinalIgnoreCase)
-                        ? Model.DiagnosticValueStatus.Warning
-                        : Model.DiagnosticValueStatus.Good;
+            Model.DiagnosticValueStatus connectionStatus = string.IsNullOrWhiteSpace(this.TextConnectionStatus)
+                ? Model.DiagnosticValueStatus.Warning
+                : this.textConnectionStatusKind;
 
             string mode = !string.IsNullOrWhiteSpace(this.DeviceNetMode)
                 ? this.DeviceNetMode
@@ -1060,12 +1131,16 @@
 
         private static string FormatMilliseconds(string? value)
         {
-            return long.TryParse(value, out long milliseconds) ? $"{milliseconds:N0} мс" : value ?? "—";
+            return long.TryParse(value, out long milliseconds)
+                ? $"{milliseconds:N0} {DiagnosticText.Translate("мс")}"
+                : value ?? "—";
         }
 
         private static string FormatBytes(string? value)
         {
-            return long.TryParse(value, out long bytes) ? $"{bytes:N0} Б" : value ?? "—";
+            return long.TryParse(value, out long bytes)
+                ? $"{bytes:N0} {DiagnosticText.Translate("Б")}"
+                : value ?? "—";
         }
 
         private static string FormatResetSource(string? value)
@@ -1212,13 +1287,13 @@
                 return;
             }
 
-            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_restarting);
+            this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_restarting, Model.DiagnosticValueStatus.Warning);
 
             TextCommandResult result = await client.ExecuteTextCommandAsync("MODEMRESTART");
 
             if (result.IsSuccess == false)
             {
-                this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost);
+                this.SetTextConnectionStatus(Resources.UI_strings.Diagnostics_connection_lost, Model.DiagnosticValueStatus.Error);
 
                 this.logger.LogWarning("MODEMRESTART failed: {Error}", result.Error ?? result.Response);
             }
@@ -1231,6 +1306,17 @@
 
         private void CloseAndDisposeClient()
         {
+            // Сначала отменяем операции: иначе уже запущенный reconnect/чтение
+            // продолжит работать с освобождённым CTS и сокетом.
+            try
+            {
+                this.cancellationTokenSource?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // CTS уже освобождён — отменять нечего.
+            }
+
             this.communicatorTcpClient?.Close();
             this.communicatorTcpClient?.Dispose();
             this.communicatorTcpClient = null;
@@ -1324,66 +1410,102 @@
 
                 this.InvokeOnUiThread(() =>
                 {
-                    this.IsConnected = false;
-
-                    if (this.State == MainViewModelState.Connected)
+                    if (ReferenceEquals(this.communicatorTcpClient, client))
                     {
-                        this.State = MainViewModelState.Ready;
-                    }
-                });
+                        this.IsConnected = false;
 
-                this.DisposeNetLevelCheckTimer();
+                        if (this.State == MainViewModelState.Connected)
+                        {
+                            this.State = MainViewModelState.Ready;
+                        }
+                    }
+
+                    this.DisposeNetLevelCheckTimer();
+                });
 
                 return;
             }
 
-            MainViewModelState oldState = this.State;
-
-            this.State = MainViewModelState.CheckingDevice;
-
-            _ = Task.Run(async () =>
+            this.InvokeOnUiThread(() =>
             {
-                try
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false
+                    || this.State != MainViewModelState.Connected)
                 {
-                    await this.CheckNetworkModeAndLevelAsync(client).ConfigureAwait(false);
-                }
-                catch (Exception e)
-                {
-                    this.logger.LogError(e, "Net level check failed.");
-                }
-                finally
-                {
-                    this.InvokeOnUiThread(() =>
-                    {
-                        if (this.State == MainViewModelState.CheckingDevice)
-                        {
-                            this.State = oldState;
-                        }
-                    });
-
                     Volatile.Write(ref this.isCheckNetworkModeAndLevel, 0);
+                    return;
                 }
+
+                this.State = MainViewModelState.CheckingDevice;
+
+                _ = Task.Run(async () =>
+                {
+                    bool readOk = false;
+
+                    try
+                    {
+                        readOk = await this.CheckNetworkModeAndLevelAsync(client).ConfigureAwait(false);
+                    }
+                    catch (Exception e)
+                    {
+                        this.logger.LogError(e, "Net level check failed.");
+                    }
+                    finally
+                    {
+                        this.InvokeOnUiThread(() =>
+                        {
+                            if (ReferenceEquals(this.communicatorTcpClient, client)
+                                && this.State == MainViewModelState.CheckingDevice)
+                            {
+                                this.State = readOk ? MainViewModelState.Connected : MainViewModelState.Ready;
+                            }
+
+                            Volatile.Write(ref this.isCheckNetworkModeAndLevel, 0);
+                        });
+                    }
+                });
             });
         }
 
-        private async Task CheckNetworkModeAndLevelAsync(CommunicatorTcpClient client)
+        private async Task<bool> CheckNetworkModeAndLevelAsync(CommunicatorTcpClient client)
         {
             // Проверка уровня сигнала и типа связи.
             var (networkMode, networkLevel) = await client.ReadNetworkModeAndLevelAsync().ConfigureAwait(false);
 
-            if (networkLevel > 0)
+            if (client.LastRequestSucceeded == false
+                || ReferenceEquals(this.communicatorTcpClient, client) == false)
             {
-                this.InvokeOnUiThread(() =>
-                {
-                    this.DeviceNetLevel = networkLevel;
-                    this.DeviceNetMode = networkMode;
-                });
+                return false;
             }
+
+            // Уровень 0 допустим по протоколу, поэтому обновляем и его.
+            this.InvokeOnUiThread(() =>
+            {
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false
+                    || this.State is not (MainViewModelState.Connected or MainViewModelState.CheckingDevice))
+                {
+                    return;
+                }
+
+                this.DeviceNetLevel = networkLevel;
+                this.DeviceNetMode = networkMode;
+            });
+
+            return true;
         }
 
-        private async Task ReadDeviceConfigAsync(CommunicatorTcpClient client)
+        private async Task<bool> ReadDeviceConfigAsync(CommunicatorTcpClient client)
         {
             var config = await client.ReadConfig();
+
+            if (client.LastRequestSucceeded == false
+                || ReferenceEquals(this.communicatorTcpClient, client) == false)
+            {
+                // Не заменяем текущую конфигурацию значениями по умолчанию:
+                // иначе пользователь может сохранить пустые APN/логин/пароль.
+                this.logger.LogWarning("ReadDeviceConfig: no response from the device.");
+
+                return false;
+            }
 
             this.DeviceConfig = config.DeviceConfig;
             this.DeviceRs485Config = config.SerialConfig;
@@ -1391,8 +1513,9 @@
             this.NewDeviceConfig = this.DeviceConfig.CloneConfig();
             this.NewRs485Config = this.DeviceRs485Config.CloneConfig();
 
-            this.logger.LogTrace($"NewDeviceConfig={this.NewDeviceConfig}");
-            this.logger.LogTrace($"NewRs485Config={this.NewRs485Config}");
+            this.SaveDeviceConfigCommand.NotifyCanExecuteChanged();
+
+            return true;
         }
 
         private async Task ReadInitialDeviceDataAsync(CommunicatorTcpClient client)
@@ -1405,16 +1528,20 @@
             {
                 // Соединение уже установлено; дальнейшее чтение идёт в фоне,
                 // чтобы кнопка состояния сразу показывала «Отключиться».
-                this.DeviceInfo = await client.ReadInfoAsync();
-                this.OnPropertyChanged(nameof(this.DeviceInfoHeader));
+                Model.Info info = await client.ReadInfoAsync();
 
-                if (string.IsNullOrEmpty(this.DeviceInfo.Name))
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false
+                    || client.LastRequestSucceeded == false
+                    || string.IsNullOrEmpty(info.Name))
                 {
                     throw new IOException(Resources.Strings.InvalidAnswerUnknownDevice);
                 }
 
+                this.DeviceInfo = info;
+                this.OnPropertyChanged(nameof(this.DeviceInfoHeader));
+
                 deviceInfoLoaded = true;
-                this.IsTextCommandDevice = IsTextCommandFirmware(this.DeviceInfo);
+                this.IsTextCommandDevice = IsTextCommandFirmware(info);
                 this.NotifyTextCommandsCanExecuteChanged();
 
                 if (this.IsTextCommandDevice)
@@ -1425,18 +1552,20 @@
                 this.ReportBackgroundRead(operation, 25d);
 
                 // чтение конфигурации сети
-                this.DeviceNetworkConfig = await client.ReadNetworkConfigAsync();
+                Model.NetworkConfig networkConfig = await client.ReadNetworkConfigAsync();
 
-                if (client.LastRequestSucceeded == false)
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false
+                    || client.LastRequestSucceeded == false)
                 {
                     throw new IOException("ReadNetworkConfig: no response from the device.");
                 }
 
+                this.DeviceNetworkConfig = networkConfig;
                 this.ReportBackgroundRead(operation, 50d);
 
-                await this.CheckNetworkModeAndLevelAsync(client);
+                bool levelRead = await this.CheckNetworkModeAndLevelAsync(client).ConfigureAwait(false);
 
-                if (client.LastRequestSucceeded == false)
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false || levelRead == false)
                 {
                     throw new IOException("ReadNetworkModeAndLevel: no response from the device.");
                 }
@@ -1444,11 +1573,14 @@
                 this.ReportBackgroundRead(operation, 75d);
 
                 // чтение конфигурации устройства
-                await this.ReadDeviceConfigAsync(client);
-
-                if (client.LastRequestSucceeded == false)
+                if (await this.ReadDeviceConfigAsync(client).ConfigureAwait(false) == false)
                 {
                     throw new IOException("ReadConfig: no response from the device.");
+                }
+
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false)
+                {
+                    return;
                 }
 
                 this.ReportBackgroundRead(operation, 100d);
@@ -1530,6 +1662,48 @@
             });
         }
 
+        private void HandleClientCancel(CommunicatorTcpClient client)
+        {
+            this.InvokeOnUiThread(() =>
+            {
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false)
+                {
+                    return;
+                }
+
+                if (this.State == MainViewModelState.Connecting)
+                {
+                    this.OnCancelConnecting();
+                }
+                else
+                {
+                    this.logger.LogTrace("Transport cancel ignored: the client is no longer connecting.");
+                }
+            });
+        }
+
+        private void HandleClientError(CommunicatorTcpClient client, Exception exception)
+        {
+            this.InvokeOnUiThread(() =>
+            {
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false)
+                {
+                    return;
+                }
+
+                if (this.State == MainViewModelState.Connecting)
+                {
+                    this.OnErrorWhileConnectingOrGetData(exception);
+                }
+                else
+                {
+                    // Ошибка фонового reconnect уже не должна показывать диалог
+                    // подключения и менять состояние текущей сессии.
+                    this.logger.LogWarning(exception, "Transport error after connection.");
+                }
+            });
+        }
+
         private void OnErrorWhileConnectingOrGetData(Exception exception)
         {
             this.logger.LogTrace("connectingViewModel onError");
@@ -1546,7 +1720,7 @@
             }
             else
             {
-                string message = Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION_TIMEOUT;
+                string message = Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION;
                 string detailedMessage = string.Empty;
 
                 if (exception is System.Net.Sockets.SocketException se)
@@ -1589,12 +1763,21 @@
 
             string[] dots = ["ꞏ", "꞉", "⁞", "꞉"];
             int dotIndex = 0;
+            object statusLock = new();
+            bool finished = false;
 
             void updateStatusTimerCallback(object? state)
             {
-                device.Status = dots[dotIndex];
+                lock (statusLock)
+                {
+                    if (finished)
+                    {
+                        return;
+                    }
 
-                dotIndex = (dotIndex + 1) % dots.Length;
+                    device.Status = dots[dotIndex];
+                    dotIndex = (dotIndex + 1) % dots.Length;
+                }
             }
 
             using System.Threading.Timer timer = new(updateStatusTimerCallback, null, 0, 200);
@@ -1612,6 +1795,11 @@
                 // чтение информации об устройстве
                 Model.Info deviceInfo = await client.ReadInfoAsync();
 
+                if (client.LastRequestSucceeded == false || string.IsNullOrWhiteSpace(deviceInfo.Name))
+                {
+                    throw new IOException("Device did not return a valid identification frame.");
+                }
+
                 device.DeviceName = deviceInfo.Name;
                 device.DeviceFirmwareVersion = deviceInfo.FirmwareVersion;
                 device.DeviceFirmwareDate = deviceInfo.FirmwareDate;
@@ -1619,21 +1807,32 @@
                 // Проверка уровня сигнала и типа связи
                 (string networkMode, byte signalStrength) = await client.ReadNetworkModeAndLevelAsync();
 
+                if (client.LastRequestSucceeded == false)
+                {
+                    throw new IOException("Device did not return a valid network mode response.");
+                }
+
                 device.NetMode = networkMode;
                 device.NetLevel = signalStrength;
 
-                timer.Dispose();
-
-                device.Status = "✔️";
+                lock (statusLock)
+                {
+                    finished = true;
+                    timer.Dispose();
+                    device.Status = "✔️";
+                }
             }
 
             void onErrorGetData(Exception e)
             {
                 this.logger.LogError(e, "Get info for {IpAddress} failed.", device.IpAddress);
 
-                timer.Dispose();
-
-                device.Status = "❌";
+                lock (statusLock)
+                {
+                    finished = true;
+                    timer.Dispose();
+                    device.Status = "❌";
+                }
             }
 
             CommunicatorTcpClient tcpClient = new(this.logger, this.Settings, cancellationToken)
@@ -1658,6 +1857,11 @@
 
         private bool CanConnect()
         {
+            if (this.State is MainViewModelState.Connecting or MainViewModelState.CheckingDevices)
+            {
+                return false;
+            }
+
             (bool ipAddressIsValid, _) = Common.Utils.IPAddressValidator.Validate(this.Settings.IpAddress);
 
             bool result = string.IsNullOrWhiteSpace(this.Settings.IpAddress) == false && ipAddressIsValid;
@@ -1693,11 +1897,10 @@
 
             this.connectingViewModel.StartTimers();
 
-            CommunicatorTcpClient client = new(this.logger, this.Settings, this.cancellationTokenSource.Token, this.connectingViewModel)
-            {
-                OnCancel = this.OnCancelConnecting,
-                OnError = this.OnErrorWhileConnectingOrGetData,
-            };
+            CommunicatorTcpClient client = new(this.logger, this.Settings, this.cancellationTokenSource.Token, this.connectingViewModel);
+
+            client.OnCancel = () => this.HandleClientCancel(client);
+            client.OnError = exception => this.HandleClientError(client, exception);
 
             this.communicatorTcpClient = client;
 
@@ -1784,6 +1987,12 @@
             this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_IS_SAVING);
 
             bool result = false;
+            bool rereadFailed = false;
+
+            // Останавливаем текстовый опрос на время бинарной записи: иначе его
+            // фоновый PING/EnsureTextSession успеет переключить сессию обратно
+            // и заблокировать запись на 16 секунд.
+            this.StopTextCommandPolling();
 
             try
             {
@@ -1792,7 +2001,7 @@
                 if (result)
                 {
                     // чтение конфигурации устройства, чтобы показать фактически сохранённые значения
-                    await this.ReadDeviceConfigAsync(client);
+                    rereadFailed = await this.ReadDeviceConfigAsync(client).ConfigureAwait(false) == false;
                 }
             }
             catch (Exception e)
@@ -1802,12 +2011,21 @@
             finally
             {
                 this.Dialog = null;
+
+                if (ReferenceEquals(this.communicatorTcpClient, client)
+                    && this.State == MainViewModelState.Connected
+                    && this.IsTextCommandDevice)
+                {
+                    this.StartTextCommandPolling();
+                }
             }
 
             if (result)
             {
                 this.logger.LogTrace(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
-                this.ShowDialogMessage(Resources.Strings.NEW_DEVICE_SETTINGS_SAVED);
+                this.ShowDialogMessage(
+                    Resources.Strings.NEW_DEVICE_SETTINGS_SAVED,
+                    rereadFailed ? Resources.Strings.ERROR_DATA_READING : null);
             }
             else
             {
@@ -1887,7 +2105,9 @@
 
         private bool CanStartCheckDevices()
         {
-            return this.IsDevicesChecking == false && this.Devices.Count > 0;
+            return this.State == MainViewModelState.Ready
+                && this.IsDevicesChecking == false
+                && this.Devices.Count > 0;
         }
 
         [RelayCommand(CanExecute = nameof(CanStartCheckDevices), IncludeCancelCommand = true)]
@@ -1895,6 +2115,7 @@
         {
             this.IsDevicesChecked = false;
             int operation = 0;
+            bool allCompleted = false;
 
             try
             {
@@ -1958,7 +2179,8 @@
                     this.ReportBackgroundRead(operation, 100d * completed / total);
                 }
 
-                this.IsDevicesChecked = true;
+                allCompleted = token.IsCancellationRequested == false && queue.IsEmpty;
+                this.IsDevicesChecked = allCompleted;
             }
             catch (Exception e)
             {
@@ -1971,7 +2193,12 @@
                 this.FinishBackgroundRead(operation);
                 this.IsDevicesChecking = false;
 
-                this.State = MainViewModelState.Ready;
+                if (this.State == MainViewModelState.CheckingDevices)
+                {
+                    this.State = MainViewModelState.Ready;
+                }
+
+                this.NotifyListCommandsCanExecuteChanged();
 
                 this.logger.LogTrace("MainViewModel: end devices checking");
             }

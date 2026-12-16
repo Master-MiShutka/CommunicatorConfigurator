@@ -20,9 +20,9 @@ public static class RequestBuilder
 
     private const int BufferSize = 128;
 
-    private const string NonAsciiErrorFormat = "Non-ASCII characters found in the string being written. String '{0}'.";
+    private const string NonAsciiErrorFormat = "Non-ASCII characters found in the string being written. Field '{0}'.";
 
-    private const string NonAsciiErrorLog = "Non-ASCII characters found in the string being written. String '{Str}'.";
+    private const string NonAsciiErrorLog = "Non-ASCII characters found in the string being written. Field '{Field}' (value hidden).";
 
     /// <summary>
     /// Формирует запрос на запись конфигурации устройства.
@@ -41,17 +41,17 @@ public static class RequestBuilder
 
         if (Utils.StringValidator.HasNonASCII(deviceConfig.Apn))
         {
-            throw CreateNonAsciiException(deviceConfig.Apn, nameof(deviceConfig.Apn), logger);
+            throw CreateNonAsciiException(nameof(deviceConfig.Apn), logger);
         }
 
         if (Utils.StringValidator.HasNonASCII(deviceConfig.Login))
         {
-            throw CreateNonAsciiException(deviceConfig.Login, nameof(deviceConfig.Login), logger);
+            throw CreateNonAsciiException(nameof(deviceConfig.Login), logger);
         }
 
         if (Utils.StringValidator.HasNonASCII(deviceConfig.Password))
         {
-            throw CreateNonAsciiException(deviceConfig.Password, nameof(deviceConfig.Password), logger);
+            throw CreateNonAsciiException(nameof(deviceConfig.Password), logger);
         }
 
         int currentPosition = 0;
@@ -181,12 +181,10 @@ public static class RequestBuilder
         throw new ArgumentException($"Configuration is invalid: {message}", nameof(deviceConfig));
     }
 
-    private static ArgumentException CreateNonAsciiException(string value, string parameterName, ILogger logger)
+    private static ArgumentException CreateNonAsciiException(string parameterName, ILogger logger)
     {
-        logger.LogError(NonAsciiErrorLog, value);
+        logger.LogError(NonAsciiErrorLog, parameterName);
 
-        // Для сохранения обратной совместимости сообщение содержит имя параметра,
-        // а форматированная строка — значение, как и раньше.
-        return new ArgumentException(string.Format(CultureInfo.InvariantCulture, NonAsciiErrorFormat, value), parameterName);
+        return new ArgumentException(string.Format(CultureInfo.InvariantCulture, NonAsciiErrorFormat, parameterName), parameterName);
     }
 }
