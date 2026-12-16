@@ -142,7 +142,7 @@
     <value>Значение не может быть пустым.</value>
   </data>
   <data name="YouMustEnter4NumbersDividedByPeriod" xml:space="preserve">
-    <value>Необходимо ввести 4 числа от 0 до 254, разделенные точкой.</value>
+    <value>Необходимо ввести 4 числа от 0 до 255, разделенные точкой.</value>
   </data>
   <data name="PortNumber" xml:space="preserve">
     <value>Номер порта должен быть от 1 до 65535.</value>

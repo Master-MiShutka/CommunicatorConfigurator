@@ -41,14 +41,21 @@ namespace TMP.Work.CommunicatorPSDTU.Common.Model
 
         public override int GetHashCode() => HashCode.Combine(this.Baudrate, this.BitsCount, this.StopBitsCount, this.Parity);
 
-        public override bool Equals([NotNullWhen(true)] object? obj) => (obj is not null and SerialConfig otherConfig) && this.Equals(otherConfig);
+        public override bool Equals([NotNullWhen(true)] object? obj) => this.Equals(obj as SerialConfig);
 
         #endregion
 
         #region IEquatable implementation
-        public bool Equals(SerialConfig? other) => this.GetHashCode() == other?.GetHashCode();
+        public bool Equals(SerialConfig? other)
+        {
+            return other is not null
+                && this.Baudrate == other.Baudrate
+                && this.BitsCount == other.BitsCount
+                && this.StopBitsCount == other.StopBitsCount
+                && this.Parity == other.Parity;
+        }
 
-        public static bool operator ==(SerialConfig? left, SerialConfig? right) => left?.Equals(right) ?? false;
+        public static bool operator ==(SerialConfig? left, SerialConfig? right) => left is null ? right is null : left.Equals(right);
 
         public static bool operator !=(SerialConfig? left, SerialConfig? right) => !(left == right);
 

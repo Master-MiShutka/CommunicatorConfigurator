@@ -5,6 +5,8 @@ public enum ModbusRtuPacketStatus
     Success,
     NoData,
     InvalidAddress,
+    InvalidLength,
     UnknownFunction,
-    WrongCrc
+    WrongCrc,
+    ExceptionResponse,
 }

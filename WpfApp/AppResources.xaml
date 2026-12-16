@@ -75,6 +75,7 @@
     </Style>
 
     <local_converters:BorderGapMaskConverter x:Key="BorderGapMaskConverter" />
+    <local_converters:DiagnosticStatusToBrushConverter x:Key="DiagnosticStatusToBrushConverter" />
 
     <ControlTemplate x:Key="GroupBoxWithCenterHeaderTemplate" TargetType="{x:Type GroupBox}">
         <Grid SnapsToDevicePixels="true">

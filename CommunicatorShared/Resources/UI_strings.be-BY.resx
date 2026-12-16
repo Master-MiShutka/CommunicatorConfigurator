@@ -350,4 +350,73 @@
   <data name="STOP_CHECK_DEVICES_COMMAND_HEADER" xml:space="preserve">
     <value>Спыніць праверку</value>
   </data>
+  <data name="MainContent_tab_commands" xml:space="preserve">
+    <value>Дыягностыка</value>
+  </data>
+  <data name="Commands_refresh_all" xml:space="preserve">
+    <value>Абнавіць усё</value>
+  </data>
+  <data name="Commands_execute" xml:space="preserve">
+    <value>Выканаць</value>
+  </data>
+  <data name="Commands_input" xml:space="preserve">
+    <value>Каманда</value>
+  </data>
+  <data name="Commands_output" xml:space="preserve">
+    <value>Журнал каманд</value>
+  </data>
+  <data name="Commands_warning" xml:space="preserve">
+    <value>Каманды SET, RESET, FACTORY і HANG змяняюць прыладу.</value>
+  </data>
+  <data name="Commands_device" xml:space="preserve">
+    <value>Прылада</value>
+  </data>
+  <data name="Diagnostics_group_status" xml:space="preserve">
+    <value>Статус</value>
+  </data>
+  <data name="Diagnostics_group_counters" xml:space="preserve">
+    <value>Лічыльнікі</value>
+  </data>
+  <data name="Diagnostics_group_connections" xml:space="preserve">
+    <value>Злучэнні</value>
+  </data>
+  <data name="Diagnostics_restart" xml:space="preserve">
+    <value>Перазапуск</value>
+  </data>
+  <data name="Diagnostics_connection_ok" xml:space="preserve">
+    <value>Сувязь ёсць</value>
+  </data>
+  <data name="Diagnostics_connection_lost" xml:space="preserve">
+    <value>Няма сувязі</value>
+  </data>
+  <data name="Diagnostics_connection_checking" xml:space="preserve">
+    <value>Праверка сувязі...</value>
+  </data>
+  <data name="Diagnostics_restarting" xml:space="preserve">
+    <value>Перазапуск...</value>
+  </data>
+  <data name="Diagnostics_mode_level" xml:space="preserve">
+    <value>Рэжым / узровень</value>
+  </data>
+  <data name="ContextMenu_undo" xml:space="preserve">
+    <value>Адмяніць</value>
+  </data>
+  <data name="ContextMenu_redo" xml:space="preserve">
+    <value>Паўтарыць</value>
+  </data>
+  <data name="ContextMenu_cut" xml:space="preserve">
+    <value>Выразаць</value>
+  </data>
+  <data name="ContextMenu_copy" xml:space="preserve">
+    <value>Капіраваць</value>
+  </data>
+  <data name="ContextMenu_paste" xml:space="preserve">
+    <value>Уставіць</value>
+  </data>
+  <data name="ContextMenu_delete" xml:space="preserve">
+    <value>Выдаліць</value>
+  </data>
+  <data name="ContextMenu_select_all" xml:space="preserve">
+    <value>Вылучыць усё</value>
+  </data>
 </root>

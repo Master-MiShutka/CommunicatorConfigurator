@@ -1,44 +1,36 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Reflection;
+using System.Windows;
 using System.Windows.Data;
 
 namespace TMP.Work.CommunicatorPSDTU.UI.Wpf.Converters
 {
-    public class EnumDescriptionConverter : IValueConverter
+    /// <summary>
+    /// Возвращает <see cref="DescriptionAttribute.Description"/> для значения enum.
+    /// </summary>
+    public sealed class EnumDescriptionConverter : IValueConverter
     {
-        private string? GetEnumDescription(Enum enumObj)
+        private static string? GetEnumDescription(Enum enumObj)
         {
             FieldInfo? fieldInfo = enumObj.GetType().GetField(enumObj.ToString());
 
-            if (fieldInfo == null)
+            if (fieldInfo is null)
             {
                 return null;
             }
 
-            object[] attribArray = fieldInfo.GetCustomAttributes(false);
-
-            if (attribArray.Length == 0)
-            {
-                return enumObj.ToString();
-            }
-            else
-            {
-                DescriptionAttribute? attrib = attribArray[0] as DescriptionAttribute;
-                return attrib?.Description;
-            }
+            return fieldInfo.GetCustomAttribute<DescriptionAttribute>()?.Description ?? enumObj.ToString();
         }
 
-        object? IValueConverter.Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
         {
-            Enum myEnum = (Enum)value;
-            string? description = this.GetEnumDescription(myEnum);
-            return description;
+            return value is Enum enumValue ? GetEnumDescription(enumValue) : value;
         }
 
-        object IValueConverter.ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
         {
-            return string.Empty;
+            return Binding.DoNothing;
         }
     }
 }

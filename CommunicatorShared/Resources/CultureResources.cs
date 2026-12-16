@@ -10,58 +10,50 @@ using System.Windows.Data;
 /// </summary>
 public sealed class CultureResources
 {
-    //only fetch installed cultures once
-    private static readonly bool FoundInstalledCultures;
-
     static CultureResources()
     {
-        if (!FoundInstalledCultures)
-        {
-            //determine which cultures are available to this application
-            Debug.WriteLine("Get Installed cultures:");
+        //determine which cultures are available to this application
+        Debug.WriteLine("Get Installed cultures:");
 
-            CultureInfo cultureInfo = new CultureInfo("en");
+        SupportedCultures.Add(new CultureInfo("en"));
 
-            SupportedCultures.Add(cultureInfo);
+        // startupPath
+        FoundInstalledCulturesInDirectory(System.AppDomain.CurrentDomain.BaseDirectory);
 
-
-            // startupPath
-            FoundInstalledCulturesInDirectory(System.AppDomain.CurrentDomain.BaseDirectory);
-
-            // startupPath + libraries\locales - Beauty library moved locales there
-            FoundInstalledCulturesInDirectory(System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "libraries\\locales"));
-
-            FoundInstalledCultures = true;
-        }
+        // startupPath + libraries\locales - Beauty library moved locales there
+        FoundInstalledCulturesInDirectory(System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "libraries\\locales"));
     }
 
     private static void FoundInstalledCulturesInDirectory(string path)
     {
-        if (System.IO.Path.Exists(path))
+        if (System.IO.Path.Exists(path) == false)
         {
-            string executableName = System.IO.Path.GetFileNameWithoutExtension(Assembly.GetExecutingAssembly().Location);
+            return;
+        }
 
-            string localeLibName = executableName + ".resources.dll";
+        string executableName = Assembly.GetExecutingAssembly().GetName().Name
+            ?? "TMP.Work.CommunicatorPSDTU.Common";
 
-            foreach (string directory in System.IO.Directory.GetDirectories(path))
+        string localeLibName = executableName + ".resources.dll";
+
+        foreach (string directory in System.IO.Directory.GetDirectories(path))
+        {
+            try
             {
-                try
-                {
-                    //see if this directory corresponds to a valid culture name
-                    System.IO.DirectoryInfo directoryInfo = new System.IO.DirectoryInfo(directory);
+                //see if this directory corresponds to a valid culture name
+                System.IO.DirectoryInfo directoryInfo = new System.IO.DirectoryInfo(directory);
 
-                    CultureInfo cultureInfo = CultureInfo.GetCultureInfo(directoryInfo.Name);
+                CultureInfo cultureInfo = CultureInfo.GetCultureInfo(directoryInfo.Name);
 
-                    //determine if a resources dll exists in this directory that matches the executable name
-                    if (directoryInfo.GetFiles(localeLibName).Length > 0)
-                    {
-                        SupportedCultures.Add(cultureInfo);
-                        Debug.WriteLine($"Found Culture: {cultureInfo.DisplayName} [{cultureInfo.Name}]");
-                    }
-                }
-                catch (ArgumentException) //ignore exceptions generated for any unrelated directories in the bin folder
+                //determine if a resources dll exists in this directory that matches the executable name
+                if (directoryInfo.GetFiles(localeLibName).Length > 0 && SupportedCultures.Contains(cultureInfo) == false)
                 {
+                    SupportedCultures.Add(cultureInfo);
+                    Debug.WriteLine($"Found Culture: {cultureInfo.DisplayName} [{cultureInfo.Name}]");
                 }
+            }
+            catch (ArgumentException) //ignore exceptions generated for any unrelated directories in the bin folder
+            {
             }
         }
     }
@@ -77,11 +69,16 @@ public sealed class CultureResources
     /// <returns></returns>
     public Resources.UI_strings GetResourceUIStringsInstance() => new();
 
-    public static ObjectDataProvider UiStringsResourceProvider
+    public static ObjectDataProvider? UiStringsResourceProvider
     {
         get
         {
-            field ??= (ObjectDataProvider)System.Windows.Application.Current.FindResource("LocUiStrings");
+            if (System.Windows.Application.Current is null)
+            {
+                return null;
+            }
+
+            field ??= System.Windows.Application.Current.FindResource("LocUiStrings") as ObjectDataProvider;
 
             return field;
         }
@@ -99,7 +96,7 @@ public sealed class CultureResources
             Resources.ValidatingErrors.Culture = culture;
             Resources.NetErrors.Culture = culture;
 
-            UiStringsResourceProvider.Refresh();
+            UiStringsResourceProvider?.Refresh();
 
             Localization.TranslationSource.Instance.CurrentCulture = culture;
         }

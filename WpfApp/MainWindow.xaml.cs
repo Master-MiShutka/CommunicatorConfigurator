@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,7 +10,14 @@ namespace TMP.Work.CommunicatorPSDTU.UI.Wpf
     /// </summary>
     public partial class MainWindow : Window
     {
-        private double oldWidth, oldHeight;
+        private const double CheckContentExtraWidth = 610d;
+
+        private const double CheckContentExtraHeight = 200d;
+
+        private double previousWidth, previousHeight;
+
+        private bool isExpandedForCheckContent;
+
         public MainWindow() => this.InitializeComponent();
 
         private void OnNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
@@ -19,72 +27,83 @@ namespace TMP.Work.CommunicatorPSDTU.UI.Wpf
                 Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
                 e.Handled = true;
             }
-            catch
+            catch (Exception ex)
             {
-                ;
+                Debug.WriteLine($"Failed to open '{e.Uri}': {ex.Message}");
             }
         }
 
-        private void TabControl_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        private void TabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (sender is TabControl tabControl && tabControl.Name == "MainTabs" && e.OriginalSource is TabControl)
+            if (sender is not TabControl tabControl
+                || tabControl.Name != "MainTabs"
+                || e.OriginalSource is not TabControl)
             {
-                string? tag = (tabControl.SelectedItem as TabItem)?.Tag?.ToString();
-
-                if (string.IsNullOrEmpty(tag))
-                {
-                    if (this.WindowState == WindowState.Maximized)
-                    {
-                        this.WindowState = WindowState.Normal;
-                    }
-
-                    if (this.oldWidth != 0 && this.oldHeight != 0)
-                    {
-                        this.Width = this.oldWidth;
-                        this.Height = this.oldHeight;
-                    }
-                }
-                else
-                {
-                    // selected CheckContent tab
-                    if (this.WindowState == WindowState.Maximized)
-                    {
-                        this.oldWidth = this.MinWidth;
-                        this.oldHeight = this.MinHeight;
-                    }
-                    else
-                    {
-                        if (tag == "CheckContent")
-                        {
-                            this.oldWidth = this.Width == 0 ? this.ActualWidth : this.Width;
-                            this.oldHeight = this.Height == 0 ? this.ActualHeight : this.Height;
-
-                            this.Width += 610d;
-                            this.Height += 200d;
-
-                            if (this.Top + this.Height > System.Windows.SystemParameters.VirtualScreenHeight)
-                            {
-                                this.Top -= System.Windows.SystemParameters.VirtualScreenHeight - this.Height;
-                            }
-
-                            if (this.Left + this.Width > System.Windows.SystemParameters.VirtualScreenWidth)
-                            {
-                                this.Left -= System.Windows.SystemParameters.VirtualScreenWidth - this.Width;
-                            }
-
-                            if (this.Left < 0)
-                            {
-                                this.Left = 0;
-                            }
-
-                            if (this.Top < 0)
-                            {
-                                this.Top = 0;
-                            }
-                        }
-                    }
-                }
+                return;
             }
+
+            string? tag = (tabControl.SelectedItem as TabItem)?.Tag?.ToString();
+            bool shouldExpand = string.Equals(tag, "CheckContent", StringComparison.Ordinal);
+
+            if (shouldExpand == this.isExpandedForCheckContent)
+            {
+                return;
+            }
+
+            this.isExpandedForCheckContent = shouldExpand;
+
+            if (shouldExpand)
+            {
+                this.ExpandForCheckContent();
+            }
+            else
+            {
+                this.RestoreSizeAfterCheckContent();
+            }
+        }
+
+        private void ExpandForCheckContent()
+        {
+            // В развёрнутом окне размеры не меняем: пользователь сам управляет окном.
+            if (this.WindowState == WindowState.Maximized)
+            {
+                return;
+            }
+
+            this.previousWidth = this.Width;
+            this.previousHeight = this.Height;
+
+            this.Width = Math.Max(this.MinWidth, this.Width + CheckContentExtraWidth);
+            this.Height = Math.Max(this.MinHeight, this.Height + CheckContentExtraHeight);
+
+            Rect workArea = SystemParameters.WorkArea;
+
+            if (this.Left + this.Width > workArea.Right)
+            {
+                this.Left = Math.Max(workArea.Left, workArea.Right - this.Width);
+            }
+
+            if (this.Top + this.Height > workArea.Bottom)
+            {
+                this.Top = Math.Max(workArea.Top, workArea.Bottom - this.Height);
+            }
+        }
+
+        private void RestoreSizeAfterCheckContent()
+        {
+            if (this.WindowState == WindowState.Maximized)
+            {
+                return;
+            }
+
+            if (this.previousWidth > 0 && this.previousHeight > 0)
+            {
+                this.Width = this.previousWidth;
+                this.Height = this.previousHeight;
+            }
+
+            this.previousWidth = 0;
+            this.previousHeight = 0;
         }
     }
 }

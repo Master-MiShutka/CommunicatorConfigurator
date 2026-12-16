@@ -56,13 +56,19 @@ public sealed class BorderGapMaskConverter : IMultiValueConverter
         // Width of the line to the left of the header 
         // to be used to set the width of the first column of the Grid
         double lineWidth;
-        if (parameter is string parameterAsString)
+
+        if (parameter is double parameterAsDouble)
         {
-            lineWidth = double.Parse(parameterAsString, NumberFormatInfo.InvariantInfo);
+            lineWidth = parameterAsDouble;
+        }
+        else if (parameter is string parameterAsString
+            && double.TryParse(parameterAsString, NumberStyles.Float, NumberFormatInfo.InvariantInfo, out double parsedWidth))
+        {
+            lineWidth = parsedWidth;
         }
         else
         {
-            lineWidth = (double)parameter;
+            return DependencyProperty.UnsetValue;
         }
 
         Grid grid = new Grid

@@ -9,78 +9,83 @@ using Microsoft.Extensions.Logging;
 internal static class StringPropertyHelper
 {
     /// <summary>
-    /// Преобразовывает массив байт в строку
-    /// У свойства объекта должен быть аттрибут <see cref="System.ComponentModel.DataAnnotations.MaxLengthAttribute"/>
+    /// Преобразовывает массив байт в строку.
+    /// У свойства объекта должен быть аттрибут <see cref="MaxLengthAttribute"/>.
     /// </summary>
-    /// <param name="bytes">Массив байт, первый байт - длина значения</param>
-    /// <param name="type">Тип объекта, содержащий данное свойство</param>
-    /// <param name="propertyName">Имя свойства объекта</param>
-    /// <param name="logger">Ссылка на журнал</param>
-    /// <param name="modifyFunction">Функция для модификации байтов значения</param>
-    /// <returns>Значение свойства. Возвращает <see cref="string.Empty">, если не найден аттрибут <see cref="System.ComponentModel.DataAnnotations.MaxLengthAttribute"/></returns>
-    /// <exception cref="ArgumentNullException"></exception>
+    /// <param name="bytes">Массив байт, первый байт - длина значения.</param>
+    /// <param name="type">Тип объекта, содержащий данное свойство.</param>
+    /// <param name="propertyName">Имя свойства объекта.</param>
+    /// <param name="logger">Ссылка на журнал.</param>
+    /// <param name="modifyFunction">Функция для модификации байтов значения.</param>
+    /// <returns>Значение свойства или <see cref="string.Empty"/>, если данные некорректны.</returns>
     public static string GetValueFromBytes(ReadOnlySpan<byte> bytes, Type type, string propertyName, ILogger logger, Func<byte, byte>? modifyFunction = null)
     {
         logger.LogTrace("* parse {Property}", propertyName);
 
-        System.Reflection.PropertyInfo? property = type.GetProperty(propertyName) ?? throw new ArgumentNullException(nameof(propertyName));
+        PropertyInfo property = type.GetProperty(propertyName)
+            ?? throw new ArgumentException($"Property '{propertyName}' was not found on type '{type}'.", nameof(propertyName));
 
         int maxLength = property.GetCustomAttribute<MaxLengthAttribute>()?.Length ?? -1;
 
-        if (maxLength == -1)
+        if (maxLength < 0)
         {
-            logger.LogError("Attribute 'MaxLengthAttribute' not found for property '{PropertyName}' object '{MaxLength}'!", propertyName, type);
+            logger.LogError("Attribute 'MaxLengthAttribute' not found for property '{PropertyName}' of type '{Type}'.", propertyName, type);
 
             return string.Empty;
         }
 
         if (bytes.IsEmpty)
         {
-            logger.LogError("Empty byte array!");
+            logger.LogError("Empty byte array for property '{PropertyName}'.", propertyName);
 
             return string.Empty;
         }
 
-        byte valueLength = bytes[0];
+        int valueLength = bytes[0];
 
         if (valueLength > maxLength)
         {
-            logger.LogError("Length {Length} of field '{PropertyName}' is more than {MaxLength} chars!", valueLength, propertyName, maxLength);
+            logger.LogError(
+                "Length {Length} of field '{PropertyName}' is more than {MaxLength} chars!",
+                valueLength,
+                propertyName,
+                maxLength);
 
             return string.Empty;
         }
 
-        if (valueLength > bytes.Length)
+        // Первый байт — длина, поэтому после него должно остаться не меньше valueLength байт.
+        if (valueLength > bytes.Length - 1)
         {
-            logger.LogError("The read length ({Length}) of field '{PropertyName}' is greater than the number of bytes ({MaxLength}) of the array!", valueLength, propertyName, bytes.Length);
+            logger.LogError(
+                "The read length ({Length}) of field '{PropertyName}' is greater than the number of remaining bytes ({Remaining}).",
+                valueLength,
+                propertyName,
+                bytes.Length - 1);
+
+            return string.Empty;
         }
 
         ReadOnlySpan<byte> valueBytes = bytes.Slice(1, valueLength);
 
         logger.LogTrace(":: byte array: [{Bytes}]", Convert.ToHexString(valueBytes));
 
-        if (modifyFunction != null)
+        if (modifyFunction is null)
         {
-            logger.LogTrace("Modification of data.");
-
-            byte[] newBytes = bytes.Slice(1, valueLength).ToArray();
-
-            for (int i = 0; i < newBytes.Length; i++)
-            {
-                newBytes[i] = modifyFunction(newBytes[i]);
-            }
-
-            logger.LogTrace(":: new byte array: [{Bytes}]", Convert.ToHexString(newBytes));
-
-            string result = Encoding.ASCII.GetString(newBytes);
-
-            return result;
+            return Encoding.ASCII.GetString(valueBytes);
         }
-        else
+
+        logger.LogTrace("Modification of data.");
+
+        byte[] modifiedBytes = valueBytes.ToArray();
+
+        for (int i = 0; i < modifiedBytes.Length; i++)
         {
-            string result = Encoding.ASCII.GetString(valueBytes);
-
-            return result;
+            modifiedBytes[i] = modifyFunction(modifiedBytes[i]);
         }
+
+        logger.LogTrace(":: new byte array: [{Bytes}]", Convert.ToHexString(modifiedBytes));
+
+        return Encoding.ASCII.GetString(modifiedBytes);
     }
 }

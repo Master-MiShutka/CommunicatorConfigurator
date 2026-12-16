@@ -69,11 +69,6 @@
                             Padding="10,5"
                             Command="{Binding WriteResultToFileCommand}"
                             Content="{Binding CheckContent_button_copy_to_excel, Source={StaticResource LocUiStrings}}" />
-                        <Decorator Width="5" Margin="2" />
-                        <Button
-                            Padding="10,5"
-                            Command="{Binding SetupExcelCommand}"
-                            Content="{Binding CheckContent_button_setup_excel, Source={StaticResource LocUiStrings}}" />
                     </StackPanel>
                 </StackPanel>
             </Expander>

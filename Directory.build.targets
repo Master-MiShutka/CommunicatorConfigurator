@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <!--
+    WPF generates a temporary project named <Project>_<random>_wpftmp for
+    MarkupCompilePass2. With UseArtifactsOutput the temp project's output
+    directory is created under artifacts/bin, while the SDK cleanup removes
+    only the temporary assembly. Remove the empty temp directories after the
+    parent project has finished building.
+
+    The pattern is scoped to the current project, so parallel builds of other
+    projects are not affected.
+  -->
+  <Target Name="CleanupWpfTempArtifacts"
+          AfterTargets="Build;Clean"
+          Condition="'$(UseWPF)' == 'true' and '$(ArtifactsPath)' != ''">
+    <ItemGroup Condition="Exists('$(ArtifactsPath)\bin')">
+      <_WpfTempArtifactDirectory Include="$([System.IO.Directory]::GetDirectories('$(ArtifactsPath)\bin', '$(MSBuildProjectName)_*_wpftmp'))" />
+    </ItemGroup>
+
+    <ItemGroup Condition="Exists('$(ArtifactsPath)\obj')">
+      <_WpfTempArtifactDirectory Include="$([System.IO.Directory]::GetDirectories('$(ArtifactsPath)\obj', '$(MSBuildProjectName)_*_wpftmp'))" />
+    </ItemGroup>
+
+    <RemoveDir Directories="@(_WpfTempArtifactDirectory)" />
+  </Target>
+
+</Project>

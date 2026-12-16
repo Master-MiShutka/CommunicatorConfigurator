@@ -349,4 +349,73 @@ Pieralik možna ŭstavić z bufiera abmienu. U bufiery pavinna być tablica z dv
   <data name="STOP_CHECK_DEVICES_COMMAND_HEADER" xml:space="preserve">
     <value>Spynić pravierku</value>
   </data>
+  <data name="MainContent_tab_commands" xml:space="preserve">
+    <value>Dyjahnostyka</value>
+  </data>
+  <data name="Commands_refresh_all" xml:space="preserve">
+    <value>Abnavić usio</value>
+  </data>
+  <data name="Commands_execute" xml:space="preserve">
+    <value>Vykanac</value>
+  </data>
+  <data name="Commands_input" xml:space="preserve">
+    <value>Kamanda</value>
+  </data>
+  <data name="Commands_output" xml:space="preserve">
+    <value>Žurnal kamand</value>
+  </data>
+  <data name="Commands_warning" xml:space="preserve">
+    <value>Kamandy SET, RESET, FACTORY i HANG zminiajuć pryladu.</value>
+  </data>
+  <data name="Commands_device" xml:space="preserve">
+    <value>Prylad</value>
+  </data>
+  <data name="Diagnostics_group_status" xml:space="preserve">
+    <value>Status</value>
+  </data>
+  <data name="Diagnostics_group_counters" xml:space="preserve">
+    <value>Ličylniki</value>
+  </data>
+  <data name="Diagnostics_group_connections" xml:space="preserve">
+    <value>Zlučenni</value>
+  </data>
+  <data name="Diagnostics_restart" xml:space="preserve">
+    <value>Pierazapusk</value>
+  </data>
+  <data name="Diagnostics_connection_ok" xml:space="preserve">
+    <value>Suviaz jość</value>
+  </data>
+  <data name="Diagnostics_connection_lost" xml:space="preserve">
+    <value>Niama suviazi</value>
+  </data>
+  <data name="Diagnostics_connection_checking" xml:space="preserve">
+    <value>Pravierka suviazi...</value>
+  </data>
+  <data name="Diagnostics_restarting" xml:space="preserve">
+    <value>Pierazapusk...</value>
+  </data>
+  <data name="Diagnostics_mode_level" xml:space="preserve">
+    <value>Režym / uzrovień</value>
+  </data>
+  <data name="ContextMenu_undo" xml:space="preserve">
+    <value>Admianić</value>
+  </data>
+  <data name="ContextMenu_redo" xml:space="preserve">
+    <value>Paŭtaryć</value>
+  </data>
+  <data name="ContextMenu_cut" xml:space="preserve">
+    <value>Vyrazać</value>
+  </data>
+  <data name="ContextMenu_copy" xml:space="preserve">
+    <value>Kapiravać</value>
+  </data>
+  <data name="ContextMenu_paste" xml:space="preserve">
+    <value>Ustavić</value>
+  </data>
+  <data name="ContextMenu_delete" xml:space="preserve">
+    <value>Vydalić</value>
+  </data>
+  <data name="ContextMenu_select_all" xml:space="preserve">
+    <value>Vyłučyć usio</value>
+  </data>
 </root>

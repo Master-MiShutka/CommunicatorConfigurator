@@ -19,3 +19,17 @@ dotnet_diagnostic.CA2254.severity = none
 
 # CA1863: Use 'CompositeFormat'
 dotnet_diagnostic.CA1863.severity = none
+
+# CA1873: "Evaluation of this argument may be expensive" - диагностика появилась в .NET 10
+# и срабатывает на каждом LogTrace с Convert.ToHexString/интерполяцией. Включать её как
+# ошибку при текущем объёме журналирования нецелесообразно: сообщения и так отсекаются
+# по уровню логирования, а переписывание всех вызовов на LoggerMessage — отдельная задача.
+dotnet_diagnostic.CA1873.severity = none
+
+# IDE0005 требует GenerateDocumentationFile для всего решения; не включаем XML-доки
+# ради удаления неиспользуемых using-ов.
+dotnet_diagnostic.IDE0005.severity = none
+
+# IDE0028: коллекционные выражения не всегда уместны (например, когда важна ёмкость
+# списка или используется инициализатор с capacity), оставляем это на усмотрение кода.
+dotnet_diagnostic.IDE0028.severity = suggestion

@@ -142,7 +142,7 @@
     <value>Značennie nie moža być pustym.</value>
   </data>
   <data name="YouMustEnter4NumbersDividedByPeriod" xml:space="preserve">
-    <value>Nieabchodna ŭviesci 4 čysla ad 0 da 254, padzielienyja kropkaj.</value>
+    <value>Nieabchodna ŭviesci 4 čysla ad 0 da 255, padzielienyja kropkaj.</value>
   </data>
   <data name="PortNumber" xml:space="preserve">
     <value>Numar porta pavinien być ad 1 da 65535.</value>

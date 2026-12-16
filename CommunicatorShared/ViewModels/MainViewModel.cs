@@ -7,6 +7,9 @@
     using System.ComponentModel.DataAnnotations;
     using System.Globalization;
     using System.IO;
+    using System.Text;
+    using System.Text.Encodings.Web;
+    using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
     using System.Windows.Threading;
@@ -27,6 +30,12 @@
             CheckingDevices
         }
 
+        private static readonly JsonSerializerOptions JsonOptions = new()
+        {
+            WriteIndented = true,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        };
+
         private readonly ILogger logger;
 
         [Notify(get: Getter.Private, set: Setter.Private)] private MainViewModelState state;
@@ -35,6 +44,18 @@
         /// Флаг, указывающий на выполнение операции
         /// </summary>
         [Notify(set: Setter.Private)] private bool isBusy;
+
+        /// <summary>
+        /// Флаг показа полосы прогресса фонового чтения данных.
+        /// </summary>
+        [Notify(set: Setter.Private)] private bool isBackgroundReadActive;
+
+        /// <summary>
+        /// Прогресс фонового чтения данных в процентах.
+        /// </summary>
+        [Notify(set: Setter.Private)] private double backgroundReadProgress;
+
+        private int backgroundReadOperation;
 
         /// <summary>
         /// Флаг, указывающий на состояние подключения
@@ -177,12 +198,73 @@
             }
         }
 
+        private int StartBackgroundRead()
+        {
+            int operation = Interlocked.Increment(ref this.backgroundReadOperation);
+
+            this.InvokeOnUiThread(() =>
+            {
+                if (operation == Volatile.Read(ref this.backgroundReadOperation))
+                {
+                    this.IsBackgroundReadActive = true;
+                    this.BackgroundReadProgress = 0;
+                }
+            });
+
+            return operation;
+        }
+
+        private void ReportBackgroundRead(int operation, double progress)
+        {
+            this.InvokeOnUiThread(() =>
+            {
+                if (operation == Volatile.Read(ref this.backgroundReadOperation))
+                {
+                    this.BackgroundReadProgress = Math.Clamp(progress, 0d, 100d);
+                }
+            });
+        }
+
+        private void FinishBackgroundRead(int operation)
+        {
+            this.InvokeOnUiThread(() =>
+            {
+                if (operation == Volatile.Read(ref this.backgroundReadOperation))
+                {
+                    this.IsBackgroundReadActive = false;
+                    this.BackgroundReadProgress = 0;
+                }
+            });
+        }
+
+        private void CancelBackgroundRead()
+        {
+            Interlocked.Increment(ref this.backgroundReadOperation);
+
+            this.InvokeOnUiThread(() =>
+            {
+                this.IsBackgroundReadActive = false;
+                this.BackgroundReadProgress = 0;
+            });
+        }
+
         private void Settings_PropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName == nameof(AppSettings.AppLanguage))
             {
                 this.OnPropertyChanged(nameof(this.Message));
                 this.OnPropertyChanged(nameof(this.ConnectCommandHeader));
+                this.OnPropertyChanged(nameof(this.DeviceInfoHeader));
+                this.OnPropertyChanged(nameof(this.BackgroundReadHeader));
+                this.OnPropertyChanged(nameof(this.SaveDiagnosticsHeader));
+                this.OnPropertyChanged(nameof(this.SaveDiagnosticsTooltip));
+
+                if (this.DiagnosticLeftSections.Count > 0
+                    || this.DiagnosticCenterSections.Count > 0
+                    || this.DiagnosticRightSections.Count > 0)
+                {
+                    this.RebuildDiagnosticsTables();
+                }
             }
 
             if (e.PropertyName == nameof(AppSettings.NetStrengthCheckInterval) && this.netLevelCheckTimer is not null)
@@ -205,6 +287,7 @@
                 case MainViewModelState.Ready:
                     this.IsConnected = false;
 
+                    this.CancelBackgroundRead();
                     this.DisposeNetLevelCheckTimer();
                     this.StopTextCommandPolling();
                     this.CloseAndDisposeClient();
@@ -247,21 +330,6 @@
                     // Диалог подключения больше не нужен: его таймер должен быть остановлен.
                     this.DisposeConnectingViewModel();
 
-                    if (this.IsTextCommandDevice)
-                    {
-                        this.StartTextCommandPolling();
-                    }
-                    else
-                    {
-                        // Таймер создаётся только при входе в Connected. Возврат из CheckingDevice
-                        // не должен пересоздавать его, иначе опрос запускается бесконечно.
-                        this.netLevelCheckTimer ??= new System.Threading.Timer(
-                            callback: this.NetLevelCheckTimerCallback,
-                            state: null,
-                            dueTime: TimeSpan.Zero,
-                            period: TimeSpan.FromMilliseconds(Math.Max(1, (int)this.Settings.NetStrengthCheckInterval)));
-                    }
-
                     break;
 
                 case MainViewModelState.Cancelling:
@@ -293,9 +361,18 @@
             this.OnPropertyChanged(nameof(this.Message));
 
             this.InvokeOnUiThread(this.ConnectCommand.NotifyCanExecuteChanged);
-            this.InvokeOnUiThread(this.RunTextCommandCommand.NotifyCanExecuteChanged);
-            this.InvokeOnUiThread(this.RefreshTextCommandsCommand.NotifyCanExecuteChanged);
-            this.InvokeOnUiThread(this.RestartModemCommand.NotifyCanExecuteChanged);
+            this.NotifyTextCommandsCanExecuteChanged();
+            this.InvokeOnUiThread(this.SaveDiagnosticsCommand.NotifyCanExecuteChanged);
+        }
+
+        private void NotifyTextCommandsCanExecuteChanged()
+        {
+            this.InvokeOnUiThread(() =>
+            {
+                this.RunTextCommandCommand.NotifyCanExecuteChanged();
+                this.RefreshTextCommandsCommand.NotifyCanExecuteChanged();
+                this.RestartModemCommand.NotifyCanExecuteChanged();
+            });
         }
 
         private void DisposeNetLevelCheckTimer()
@@ -730,7 +807,7 @@
                     Item("Потерь PDP", GetToken(diag, "pdp") ?? "—"),
                     Item("Потерь регистрации", GetToken(diag, "reg", 1) ?? "—"),
                     Item("Сокетов открыто / закрыто", GetToken(diag, "sock") ?? "—"),
-                    Item("AT: таймауты / ошибки", GetToken(diag, "at") ?? "—"),
+                    Item("AT: таймауты / ошибки (накоплено с загрузки)", GetToken(diag, "at") ?? "—"),
                     Item("Уведомлений recv", GetToken(diag, "rcv") ?? "—"),
                     Item("Чтений с данными", GetToken(diag, "mp") ?? "—"),
                     Item("Байт от модуля", GetToken(diag, "pb") ?? "—"),
@@ -757,7 +834,7 @@
                     Item("Закрыто соединений", tcpClosed),
                     Item("Отброшено данных RX / TX", GetToken(counters, "drop", 1) ?? "—"),
                     Item("Отказов отправки", GetToken(counters, "sendfail") ?? "—"),
-                    Item("Закрытий: успешно / ошибка / прочее", GetToken(counters, "closed") ?? "—"),
+                    Item("Закрытий: простой / клиент ушёл / завис", GetToken(counters, "closed") ?? "—"),
                     Item("Байт принято / передано", $"{GetToken(counters, "brx") ?? "—"} / {GetToken(counters, "btx") ?? "—"}"),
                     Item("Активных клиентов", GetToken(counters, "act") ?? "—"),
                     Item("Байт в очереди", GetToken(counters, "pend") ?? "—")),
@@ -797,7 +874,7 @@
                     Item("Стадия", GetToken(bbox, "stage") ?? "—"),
                     Item("Шагов цикла", GetToken(bbox, "seq") ?? "—"),
                     Item("Возраст метки", FormatMilliseconds(GetToken(bbox, "age"))),
-                    Item("Застревание", FormatMilliseconds(GetToken(bbox, "stuck"))),
+                    Item("Застревание", GetToken(bbox, "stuck") ?? "—"),
                     Item("Источник сброса", FormatResetSource(GetToken(bbox, "reset"))),
                     Item("Чтений setup", GetToken(bbox, "sred") ?? "—"),
                     Item("Доставлено в setup", GetToken(bbox, "srx") ?? "—"),
@@ -830,6 +907,8 @@
                 {
                     this.DiagnosticRightSections.Add(section);
                 }
+
+                this.SaveDiagnosticsCommand.NotifyCanExecuteChanged();
             });
         }
 
@@ -850,7 +929,11 @@
             string value,
             Model.DiagnosticValueStatus status = Model.DiagnosticValueStatus.Normal)
         {
-            return new Model.DiagnosticParameter(DiagnosticText.Translate(name), value, status);
+            return new Model.DiagnosticParameter(
+                DiagnosticText.Translate(name),
+                value,
+                status,
+                DiagnosticHints.Get(name));
         }
 
         private static List<KeyValuePair<string, string>> ParseTokens(string? text)
@@ -1312,49 +1395,34 @@
             this.logger.LogTrace($"NewRs485Config={this.NewRs485Config}");
         }
 
-        private async Task OnConnect(CommunicatorTcpClient client)
+        private async Task ReadInitialDeviceDataAsync(CommunicatorTcpClient client)
         {
-            this.logger.LogTrace("MainViewModel : OnConnect");
-
-            if (client.Connected == false)
-            {
-                this.logger.LogError("OnConnect: the client is not connected.");
-
-                this.State = MainViewModelState.Ready;
-                this.ShowDialogMessage(Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION);
-
-                return;
-            }
-
-            string message = string.Format(
-                System.Globalization.CultureInfo.CurrentCulture,
-                Resources.Strings.SUCCESSFULLY_CONNECTED_TO,
-                this.Settings.IpAddress,
-                CommunicatorTcpClient.SETUP_PORT);
-
-            this.logger.LogDebug(message);
-            this.connectingViewModel?.DetailMessage = message;
+            int operation = this.StartBackgroundRead();
+            Exception? error = null;
+            bool deviceInfoLoaded = false;
 
             try
             {
-                // чтение информации об устройстве
+                // Соединение уже установлено; дальнейшее чтение идёт в фоне,
+                // чтобы кнопка состояния сразу показывала «Отключиться».
                 this.DeviceInfo = await client.ReadInfoAsync();
+                this.OnPropertyChanged(nameof(this.DeviceInfoHeader));
 
                 if (string.IsNullOrEmpty(this.DeviceInfo.Name))
                 {
-                    this.State = MainViewModelState.Ready;
-
-                    this.ShowDialogMessage(Resources.Strings.InvalidAnswerUnknownDevice);
-
-                    return;
+                    throw new IOException(Resources.Strings.InvalidAnswerUnknownDevice);
                 }
 
+                deviceInfoLoaded = true;
                 this.IsTextCommandDevice = IsTextCommandFirmware(this.DeviceInfo);
+                this.NotifyTextCommandsCanExecuteChanged();
 
                 if (this.IsTextCommandDevice)
                 {
                     this.TextConnectionStatus = Resources.UI_strings.Diagnostics_connection_checking;
                 }
+
+                this.ReportBackgroundRead(operation, 25d);
 
                 // чтение конфигурации сети
                 this.DeviceNetworkConfig = await client.ReadNetworkConfigAsync();
@@ -1364,12 +1432,16 @@
                     throw new IOException("ReadNetworkConfig: no response from the device.");
                 }
 
+                this.ReportBackgroundRead(operation, 50d);
+
                 await this.CheckNetworkModeAndLevelAsync(client);
 
                 if (client.LastRequestSucceeded == false)
                 {
                     throw new IOException("ReadNetworkModeAndLevel: no response from the device.");
                 }
+
+                this.ReportBackgroundRead(operation, 75d);
 
                 // чтение конфигурации устройства
                 await this.ReadDeviceConfigAsync(client);
@@ -1379,28 +1451,69 @@
                     throw new IOException("ReadConfig: no response from the device.");
                 }
 
-                if (this.IsTextCommandDevice)
-                {
-                    this.TextConnectionStatus = Resources.UI_strings.Diagnostics_connection_checking;
-                }
+                this.ReportBackgroundRead(operation, 100d);
+                this.StartConnectedPolling();
 
                 this.logger.LogTrace("All device info readed.");
-
-                this.State = MainViewModelState.Connected;
-
-                this.Dialog = null;
             }
             catch (Exception e)
             {
                 this.logger.LogError(e, Resources.Strings.ERROR_DATA_READING);
+                this.logger.LogError("{Details}", TMP.Shared.Common.Utils.GetExceptionDetails(e));
 
-                string exDetails = TMP.Shared.Common.Utils.GetExceptionDetails(e);
+                if (this.State == MainViewModelState.Connected
+                    && ReferenceEquals(this.communicatorTcpClient, client))
+                {
+                    if (client.Connected)
+                    {
+                        // Соединение живо, но чтение не удалось. Не разрываем его
+                        // и не меняем состояние кнопки: пользователь сам решит,
+                        // отключаться ли. Если информация об устройстве уже
+                        // получена, включаем фоновый опрос, чтобы диагностика
+                        // могла восстановиться.
+                        if (deviceInfoLoaded)
+                        {
+                            this.StartConnectedPolling();
+                        }
 
-                this.logger.LogError("{Details}", exDetails);
+                        error = e;
+                    }
+                    else
+                    {
+                        this.State = MainViewModelState.Ready;
+                        error = e;
+                    }
+                }
+            }
+            finally
+            {
+                this.FinishBackgroundRead(operation);
+            }
 
-                this.State = MainViewModelState.Ready;
+            if (error is not null)
+            {
+                this.ShowDialogMessage(Resources.Strings.ERROR_DATA_READING, error.Message);
+            }
+        }
 
-                this.ShowDialogMessage(Resources.Strings.FAILED_TO_ESTABLISH_CONNECTION);
+        private void StartConnectedPolling()
+        {
+            if (this.State != MainViewModelState.Connected)
+            {
+                return;
+            }
+
+            if (this.IsTextCommandDevice)
+            {
+                this.StartTextCommandPolling();
+            }
+            else
+            {
+                this.netLevelCheckTimer ??= new System.Threading.Timer(
+                    callback: this.NetLevelCheckTimerCallback,
+                    state: null,
+                    dueTime: TimeSpan.Zero,
+                    period: TimeSpan.FromMilliseconds(Math.Max(1, (int)this.Settings.NetStrengthCheckInterval)));
             }
         }
 
@@ -1582,7 +1695,6 @@
 
             CommunicatorTcpClient client = new(this.logger, this.Settings, this.cancellationTokenSource.Token, this.connectingViewModel)
             {
-                OnConnect = this.OnConnect,
                 OnCancel = this.OnCancelConnecting,
                 OnError = this.OnErrorWhileConnectingOrGetData,
             };
@@ -1593,7 +1705,24 @@
 
             bool connected = await client.ConnectAsync();
 
-            if (connected == false)
+            if (connected)
+            {
+                this.InvokeOnUiThread(() =>
+                {
+                    if (ReferenceEquals(this.communicatorTcpClient, client)
+                        && this.State == MainViewModelState.Connecting)
+                    {
+                        this.Dialog = null;
+                        this.State = MainViewModelState.Connected;
+
+                        // Первичное чтение данных идёт в фоне: состояние соединения
+                        // уже установлено, кнопка показывает «Отключиться», а в
+                        // статусной строке виден прогресс чтения.
+                        _ = this.ReadInitialDeviceDataAsync(client);
+                    }
+                });
+            }
+            else
             {
                 this.InvokeOnUiThread(() =>
                 {
@@ -1689,6 +1818,73 @@
             this.SaveDeviceConfigCommand.NotifyCanExecuteChanged();
         }
 
+        private bool CanSaveDiagnostics()
+        {
+            return this.IsConnected
+                && (this.DiagnosticLeftSections.Count > 0
+                    || this.DiagnosticCenterSections.Count > 0
+                    || this.DiagnosticRightSections.Count > 0);
+        }
+
+        [RelayCommand(CanExecute = nameof(CanSaveDiagnostics))]
+        private void SaveDiagnostics()
+        {
+            try
+            {
+                Microsoft.Win32.SaveFileDialog dialog = new()
+                {
+                    Title = DiagnosticText.Translate("Сохранение состояния диагностики"),
+                    Filter = DiagnosticText.Translate("JSON-файлы (*.json)|*.json|Все файлы (*.*)|*.*"),
+                    DefaultExt = "json",
+                    AddExtension = true,
+                    OverwritePrompt = true,
+                    FileName = $"diagnostics_{DateTime.Now:yyyyMMdd_HHmmss}.json",
+                };
+
+                if (dialog.ShowDialog() != true)
+                {
+                    return;
+                }
+
+                var sections = this.DiagnosticLeftSections
+                    .Concat(this.DiagnosticCenterSections)
+                    .Concat(this.DiagnosticRightSections)
+                    .Select(section => new
+                    {
+                        section.Title,
+                        Items = section.Items.Select(item => new
+                        {
+                            item.Name,
+                            item.Value,
+                            Status = item.Status.ToString(),
+                            item.Hint,
+                        }).ToList(),
+                    })
+                    .ToList();
+
+                var snapshot = new
+                {
+                    SavedAt = DateTimeOffset.Now,
+                    Device = new
+                    {
+                        this.DeviceInfo?.Name,
+                        this.DeviceInfo?.FirmwareVersion,
+                        FirmwareDate = DiagnosticText.FormatFirmwareDate(this.DeviceInfo?.FirmwareDate),
+                        this.Settings.IpAddress,
+                    },
+                    Sections = sections,
+                };
+
+                string json = JsonSerializer.Serialize(snapshot, JsonOptions);
+                File.WriteAllText(dialog.FileName, json, new UTF8Encoding(false));
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "Failed to save diagnostics state.");
+                this.ShowDialogMessage(Resources.Strings.ERROR_OCCURED, e.Message);
+            }
+        }
+
         private bool CanStartCheckDevices()
         {
             return this.IsDevicesChecking == false && this.Devices.Count > 0;
@@ -1698,6 +1894,7 @@
         private async Task StartCheckDevicesAsync(CancellationToken token)
         {
             this.IsDevicesChecked = false;
+            int operation = 0;
 
             try
             {
@@ -1709,6 +1906,8 @@
                 {
                     device.Status = string.Empty;
                 }
+
+                operation = this.StartBackgroundRead();
 
                 System.Collections.Concurrent.ConcurrentQueue<Device> queue = new(this.Devices);
                 int total = this.Devices.Count;
@@ -1755,6 +1954,8 @@
                             queue.Enqueue(device);
                         }
                     }
+
+                    this.ReportBackgroundRead(operation, 100d * completed / total);
                 }
 
                 this.IsDevicesChecked = true;
@@ -1767,6 +1968,7 @@
             }
             finally
             {
+                this.FinishBackgroundRead(operation);
                 this.IsDevicesChecking = false;
 
                 this.State = MainViewModelState.Ready;
@@ -2052,6 +2254,29 @@
         /// Флаг, указывающий на доступность пользовательского интерфейса
         /// </summary>
         public bool IsReady => !this.IsBusy;
+
+        /// <summary>
+        /// Заголовок устройства на вкладке диагностики.
+        /// </summary>
+        public string DeviceInfoHeader => DiagnosticText.FormatDeviceHeader(
+            this.DeviceInfo?.Name,
+            this.DeviceInfo?.FirmwareVersion,
+            this.DeviceInfo?.FirmwareDate);
+
+        /// <summary>
+        /// Описание фонового чтения для всплывающей подсказки полосы прогресса.
+        /// </summary>
+        public string BackgroundReadHeader => DiagnosticText.Translate("Чтение фоновых данных");
+
+        /// <summary>
+        /// Заголовок кнопки сохранения состояния.
+        /// </summary>
+        public string SaveDiagnosticsHeader => DiagnosticText.Translate("Сохранить состояние");
+
+        /// <summary>
+        /// Подсказка кнопки сохранения состояния.
+        /// </summary>
+        public string SaveDiagnosticsTooltip => DiagnosticText.Translate("Сохранить текущие значения метрик в JSON");
 
         /// <summary>
         /// Заголовок кнопки подключиться/отключиться

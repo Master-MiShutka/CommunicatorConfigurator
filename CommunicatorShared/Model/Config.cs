@@ -58,13 +58,22 @@ namespace TMP.Work.CommunicatorPSDTU.Common.Model
 
         public override int GetHashCode() => HashCode.Combine(this.Apn, this.Login, this.Password, this.Port, this.WatchdogTimer);
 
-        public override bool Equals([NotNullWhen(true)] object? obj) => (obj is not null and Config otherConfig) && this.Equals(otherConfig);
+        public override bool Equals([NotNullWhen(true)] object? obj) => this.Equals(obj as Config);
 
         #endregion
 
         #region IEquatable implementation
-        public bool Equals(Config? other) => this.GetHashCode() == other?.GetHashCode();
-        public static bool operator ==(Config? left, Config? right) => left?.Equals(right) ?? false;
+        public bool Equals(Config? other)
+        {
+            return other is not null
+                && string.Equals(this.Apn, other.Apn, StringComparison.Ordinal)
+                && string.Equals(this.Login, other.Login, StringComparison.Ordinal)
+                && string.Equals(this.Password, other.Password, StringComparison.Ordinal)
+                && this.Port == other.Port
+                && this.WatchdogTimer == other.WatchdogTimer;
+        }
+
+        public static bool operator ==(Config? left, Config? right) => left is null ? right is null : left.Equals(right);
 
         public static bool operator !=(Config? left, Config? right) => !(left == right);
 

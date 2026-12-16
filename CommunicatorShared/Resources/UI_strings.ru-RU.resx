@@ -350,4 +350,73 @@
   <data name="STOP_CHECK_DEVICES_COMMAND_HEADER" xml:space="preserve">
     <value>Остановить проверку</value>
   </data>
+  <data name="MainContent_tab_commands" xml:space="preserve">
+    <value>Диагностика</value>
+  </data>
+  <data name="Commands_refresh_all" xml:space="preserve">
+    <value>Обновить всё</value>
+  </data>
+  <data name="Commands_execute" xml:space="preserve">
+    <value>Выполнить</value>
+  </data>
+  <data name="Commands_input" xml:space="preserve">
+    <value>Команда</value>
+  </data>
+  <data name="Commands_output" xml:space="preserve">
+    <value>Журнал команд</value>
+  </data>
+  <data name="Commands_warning" xml:space="preserve">
+    <value>Команды SET, RESET, FACTORY и HANG изменяют устройство.</value>
+  </data>
+  <data name="Commands_device" xml:space="preserve">
+    <value>Устройство</value>
+  </data>
+  <data name="Diagnostics_group_status" xml:space="preserve">
+    <value>Статус</value>
+  </data>
+  <data name="Diagnostics_group_counters" xml:space="preserve">
+    <value>Счетчики</value>
+  </data>
+  <data name="Diagnostics_group_connections" xml:space="preserve">
+    <value>Соединения</value>
+  </data>
+  <data name="Diagnostics_restart" xml:space="preserve">
+    <value>Перезапуск</value>
+  </data>
+  <data name="Diagnostics_connection_ok" xml:space="preserve">
+    <value>Связь есть</value>
+  </data>
+  <data name="Diagnostics_connection_lost" xml:space="preserve">
+    <value>Нет связи</value>
+  </data>
+  <data name="Diagnostics_connection_checking" xml:space="preserve">
+    <value>Проверка связи...</value>
+  </data>
+  <data name="Diagnostics_restarting" xml:space="preserve">
+    <value>Перезапуск...</value>
+  </data>
+  <data name="Diagnostics_mode_level" xml:space="preserve">
+    <value>Режим / уровень</value>
+  </data>
+  <data name="ContextMenu_undo" xml:space="preserve">
+    <value>Отменить</value>
+  </data>
+  <data name="ContextMenu_redo" xml:space="preserve">
+    <value>Повторить</value>
+  </data>
+  <data name="ContextMenu_cut" xml:space="preserve">
+    <value>Вырезать</value>
+  </data>
+  <data name="ContextMenu_copy" xml:space="preserve">
+    <value>Копировать</value>
+  </data>
+  <data name="ContextMenu_paste" xml:space="preserve">
+    <value>Вставить</value>
+  </data>
+  <data name="ContextMenu_delete" xml:space="preserve">
+    <value>Удалить</value>
+  </data>
+  <data name="ContextMenu_select_all" xml:space="preserve">
+    <value>Выделить всё</value>
+  </data>
 </root>

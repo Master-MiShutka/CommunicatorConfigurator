@@ -22,11 +22,8 @@
     TextElement.FontSize="14"
     TextOptions.TextFormattingMode="Ideal"
     mc:Ignorable="d">
-    <Window.Resources>
+    <Window.Resources />
 
-        <local_converters:BlurConverter x:Key="BlurConverter" />
-
-    </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
@@ -117,6 +114,16 @@
             <StatusBarItem Content="{Binding Message}" />
             <StatusBarItem HorizontalAlignment="Right">
                 <StackPanel Orientation="Horizontal">
+                    <ProgressBar
+                        Width="110"
+                        Height="12"
+                        Margin="0,0,10,0"
+                        VerticalAlignment="Center"
+                        Maximum="100"
+                        Minimum="0"
+                        ToolTip="{Binding BackgroundReadHeader}"
+                        Value="{Binding BackgroundReadProgress, Mode=OneWay}"
+                        Visibility="{Binding IsBackgroundReadActive, Converter={StaticResource BoolToVisibilityConverter}}" />
                     <TextBlock TextTrimming="CharacterEllipsis" TextWrapping="WrapWithOverflow">
                         <Hyperlink
                             NavigateUri="mailto:trus.mikhail@tut.by?subject=PSDTU&#32;communicator&#32;app"

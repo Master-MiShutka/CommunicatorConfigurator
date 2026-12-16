@@ -142,7 +142,7 @@
     <value>Значэнне не можа быць пустым.</value>
   </data>
   <data name="YouMustEnter4NumbersDividedByPeriod" xml:space="preserve">
-    <value>Неабходна ўвесці 4 чысла ад 0 да 254, падзеленыя кропкай.</value>
+    <value>Неабходна ўвесці 4 чысла ад 0 да 255, падзеленыя кропкай.</value>
   </data>
   <data name="PortNumber" xml:space="preserve">
     <value>Нумар порта павінен быць ад 1 да 65535.</value>

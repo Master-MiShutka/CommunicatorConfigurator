@@ -126,7 +126,7 @@
                     Grid.Column="2"
                     HorizontalContentAlignment="Stretch"
                     VerticalContentAlignment="Center"
-                    ToolTip="{Binding NetworkConfig_tcp_port_tooltip}">
+                    ToolTip="{Binding NetworkConfig_tcp_port_tooltip, Source={StaticResource LocUiStrings}}">
                     <TextBox.Text>
                         <Binding Path="Port" UpdateSourceTrigger="PropertyChanged">
                             <Binding.ValidationRules>
@@ -156,7 +156,7 @@
                     <Slider
                         VerticalAlignment="Center"
                         AutoToolTipPlacement="BottomRight"
-                        Maximum="360"
+                        Maximum="99"
                         Minimum="1"
                         Value="{Binding WatchdogTimer, FallbackValue=30}" />
                 </DockPanel>

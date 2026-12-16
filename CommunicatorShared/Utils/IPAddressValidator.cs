@@ -1,7 +1,17 @@
 namespace TMP.Work.CommunicatorPSDTU.Common.Utils
 {
+    using System.Globalization;
+
     public static class IPAddressValidator
     {
+        /// <summary>
+        /// Проверяет, что строка является корректным IPv4-адресом без порта и пробелов.
+        /// </summary>
+        /// <remarks>
+        /// Порт в настройках не поддерживается: устройство всегда использует фиксированный порт
+        /// <see cref="CommunicatorTcpClient.SETUP_PORT"/>, а <see cref="System.Net.Sockets.TcpClient"/>
+        /// не принимает строку вида "192.168.1.10:5000" в качестве имени хоста.
+        /// </remarks>
         public static (bool, string) Validate(string ipString)
         {
             if (string.IsNullOrWhiteSpace(ipString))
@@ -9,55 +19,35 @@ namespace TMP.Work.CommunicatorPSDTU.Common.Utils
                 return new(false, Resources.ValidatingErrors.ValueCanNotBeEmpty);
             }
 
-            (bool IsOk, string Error) error = new(false, Resources.ValidatingErrors.YouMustEnter4NumbersDividedByPeriod);
+            (bool IsOk, string Error) invalid = new(false, Resources.ValidatingErrors.YouMustEnter4NumbersDividedByPeriod);
+
+            // Пробелы по краям и внутри делают адрес неоднозначным (byte.TryParse их допускает).
+            if (ipString != ipString.Trim())
+            {
+                return invalid;
+            }
 
             string[] splitValues = ipString.Split('.');
+
             if (splitValues.Length != 4)
             {
-                return error;
+                return invalid;
             }
 
-            byte tempForParsing;
-
-            if (splitValues.Take(3).All(r => byte.TryParse(r, out tempForParsing)))
+            foreach (string part in splitValues)
             {
-                if (byte.TryParse(splitValues[3], out tempForParsing))
+                if (part.Length is 0 or > 3)
                 {
-                    return new(true, string.Empty);
+                    return invalid;
                 }
-                else
-                {
-                    ipString = splitValues[3];
-                    splitValues = ipString.Split(':');
 
-                    if (splitValues.Length != 2)
-                    {
-                        return error;
-                    }
-                    else
-                    {
-                        if (byte.TryParse(splitValues[0], out tempForParsing))
-                        {
-                            if (uint.TryParse(splitValues[1], out uint portNumber))
-                            {
-                                return new(true, string.Empty);
-                            }
-                            else
-                            {
-                                return new(false, Resources.ValidatingErrors.PortNumber);
-                            }
-                        }
-                        else
-                        {
-                            return error;
-                        }
-                    }
+                if (byte.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out _) == false)
+                {
+                    return invalid;
                 }
             }
-            else
-            {
-                return error;
-            }
+
+            return new(true, string.Empty);
         }
     }
 }

@@ -142,7 +142,7 @@
     <value>The value cannot be empty.</value>
   </data>
   <data name="YouMustEnter4NumbersDividedByPeriod" xml:space="preserve">
-    <value>You must enter 4 numbers from 0 to 254, separated by a period.</value>
+    <value>You must enter 4 numbers from 0 to 255, separated by a period.</value>
   </data>
   <data name="PortNumber" xml:space="preserve">
     <value>The port number must be between 1 and 65535.</value>

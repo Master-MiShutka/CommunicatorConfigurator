@@ -54,6 +54,11 @@ public partial class AppSettings : CommunityToolkit.Mvvm.ComponentModel.Observab
 
     private void OnAppUseFluentThemeChanged()
     {
+        if (System.Windows.Application.Current is null)
+        {
+            return;
+        }
+
 #pragma warning disable WPF0001 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
         System.Windows.Application.Current.ThemeMode = this.AppUseFluentTheme ? System.Windows.ThemeMode.System : System.Windows.ThemeMode.None;
 #pragma warning restore WPF0001 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
@@ -66,35 +71,60 @@ public partial class AppSettings : CommunityToolkit.Mvvm.ComponentModel.Observab
 
     private void OnAppLanguageChanged()
     {
-        if (string.IsNullOrEmpty(this.AppLanguage))
+        string language = string.IsNullOrWhiteSpace(this.AppLanguage) ? Falback_language : this.AppLanguage;
+
+        if (string.Equals(this.AppLanguage, language, StringComparison.Ordinal) == false)
         {
-            this.AppLanguage = Falback_language;
+            // Приведение значения запускает этот же обработчик повторно.
+            this.AppLanguage = language;
+
+            return;
         }
 
-        var cultureInfo = new CultureInfo(this.AppLanguage);
+        CultureInfo cultureInfo;
+
+        try
+        {
+            cultureInfo = CultureInfo.GetCultureInfo(language);
+        }
+        catch (CultureNotFoundException)
+        {
+            this.AppLanguage = Falback_language;
+
+            return;
+        }
 
         if (Resources.CultureResources.SupportedCultures.Contains(cultureInfo) == false)
         {
+            if (string.Equals(language, Falback_language, StringComparison.OrdinalIgnoreCase))
+            {
+                // Даже язык по умолчанию недоступен — не зацикливаемся, оставляем текущую культуру.
+                return;
+            }
+
             this.AppLanguage = Falback_language;
-            cultureInfo = new CultureInfo(this.AppLanguage);
+
+            return;
         }
 
         try
         {
-            TMP.Work.CommunicatorPSDTU.Common.Resources.CultureResources.ChangeCulture(cultureInfo);
+            Resources.CultureResources.ChangeCulture(cultureInfo);
 
             CultureInfo.DefaultThreadCurrentCulture = cultureInfo;
             CultureInfo.DefaultThreadCurrentUICulture = cultureInfo;
 
-            System.Threading.Thread.CurrentThread.CurrentUICulture = cultureInfo;
-            System.Threading.Thread.CurrentThread.CurrentCulture = cultureInfo;
+            Thread.CurrentThread.CurrentUICulture = cultureInfo;
+            Thread.CurrentThread.CurrentCulture = cultureInfo;
 
             this.SelectedCultureInfo = cultureInfo;
 
             this.OnPropertyChanged(nameof(this.IpAddressValidationError));
         }
-        catch
+        catch (Exception e)
         {
+            // Смена языка не должна ронять приложение; ошибка видна только в отладчике.
+            System.Diagnostics.Debug.WriteLine($"Failed to change culture to '{language}': {e}");
         }
     }
 
@@ -104,29 +134,36 @@ public partial class AppSettings : CommunityToolkit.Mvvm.ComponentModel.Observab
     [System.Text.Json.Serialization.JsonIgnore]
     public string IpAddressValidationError => this[nameof(this.IpAddress)];
 
-    public string this[string columnName]
+    public string this[string columnName] => this.GetValidationError(columnName);
+
+    private string GetValidationError(string columnName)
     {
-        get
+        string error = string.Empty;
+
+        switch (columnName)
         {
-            string error = string.Empty;
-            switch (columnName)
-            {
-                case nameof(this.IpAddress):
-                    (bool isOk, string ipError) = IPAddressValidator.Validate(this.IpAddress);
-                    if (isOk == false)
-                    {
-                        error = ipError; // Resources.Strings.DEFAULT_NO_IP_ADDRESS_MESSAGE
-                    }
-                    break;
-                default:
-                    //Обработка ошибок для свойства
-                    break;
-            }
+            case nameof(this.IpAddress):
+                (bool isOk, string ipError) = IPAddressValidator.Validate(this.IpAddress);
 
-            this.HasError = !string.IsNullOrEmpty(error);
-            this.OnPropertyChanged(nameof(this.HasError));
+                if (isOk == false)
+                {
+                    error = ipError;
+                }
 
-            return error;
+                break;
+
+            default:
+                // Обработка ошибок для свойства
+                break;
         }
+
+        return error;
+    }
+
+    private void OnIpAddressChanged()
+    {
+        this.HasError = string.IsNullOrEmpty(this.GetValidationError(nameof(this.IpAddress))) == false;
+
+        this.OnPropertyChanged(nameof(this.IpAddressValidationError));
     }
 }

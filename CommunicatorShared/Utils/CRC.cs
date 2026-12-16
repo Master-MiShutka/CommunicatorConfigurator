@@ -5,10 +5,14 @@ using System;
 public static class CRC
 {
     /// <summary>
-    /// Расчёт контрольной суммы массива байт используя алгоритм Modbus RTU Message CRC16
+    /// Расчёт CRC16 по алгоритму Modbus RTU.
     /// </summary>
     /// <param name="bytes">массив байт</param>
-    /// <returns>CRC16</returns>
+    /// <returns>CRC16 в стандартном представлении (младший байт — младший значащий).</returns>
+    /// <remarks>
+    /// В кадр CRC записывается младшим байтом вперёд: <c>(byte)crc</c>, затем
+    /// <c>(byte)(crc &gt;&gt; 8)</c>.
+    /// </remarks>
     public static ushort ModbusCrc16(ReadOnlySpan<byte> bytes)
     {
         ushort crc = 0xFFFF;
@@ -32,11 +36,6 @@ public static class CRC
             }
         }
 
-        // lo-hi
-        //return crc;
-
-        // ..or
-        // hi-lo reordered
-        return (ushort)((crc >> 8) | (crc << 8));
+        return crc;
     }
 }

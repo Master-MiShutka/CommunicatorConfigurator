@@ -1,4 +1,7 @@
+using System;
+using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Globalization;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Data;
@@ -6,150 +9,127 @@ using System.Windows.Markup;
 
 namespace TMP.Work.CommunicatorPSDTU.UI.Wpf.Converters
 {
-    public class EnumBindingConverter : MarkupExtension, IValueConverter
+    /// <summary>
+    /// Конвертер для отображения enum в ComboBox: описание берётся из <see cref="DescriptionAttribute"/>,
+    /// а обратное преобразование — из строки описания в значение enum.
+    /// </summary>
+    public sealed class EnumBindingConverter : MarkupExtension, IValueConverter
     {
         private sealed class Dictionaries
         {
             public Dictionary<object, string> Descriptions { get; } = [];
+
             public Dictionary<string, object> IntValues { get; } = [];
+
             public IEnumerable<string>? ItemsSource { get; set; }
         }
 
-        private static readonly Dictionary<Type, Dictionaries> LocalDictionaries = [];
+        private static readonly ConcurrentDictionary<Type, Dictionaries> LocalDictionaries = new();
 
-        public object? Convert(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture)
+        public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
         {
-            if (value == null || !value.GetType().IsEnum)
+            if (value is null || value == DependencyProperty.UnsetValue || value.GetType().IsEnum == false)
             {
                 return value;
             }
 
-            object? getValue(object v)
-            {
-                if (parameter == null)
-                {
-                    return v;
-                }
-                else
-                {
-                    try
-                    {
-                        string format = parameter.ToString() ?? string.Empty;
-                        return string.Format(System.Globalization.CultureInfo.InvariantCulture, format, v);
-                    }
-                    catch
-                    {
-                        return DependencyProperty.UnsetValue;
-                    }
-                }
-            }
-
-            if (!LocalDictionaries.ContainsKey(value.GetType()))
-            {
-                this.CreateDictionaries(value.GetType());
-            }
+            Type enumType = value.GetType();
+            Dictionaries dictionaries = LocalDictionaries.GetOrAdd(enumType, CreateDictionaries);
 
             // This is for the ItemsSource
             if (targetType == typeof(System.Collections.IEnumerable))
             {
-                return LocalDictionaries[value.GetType()].ItemsSource;
+                return dictionaries.ItemsSource;
             }
+
+            string? description = dictionaries.Descriptions.TryGetValue(value, out string? value1) ? value1 : null;
 
             // Normal SelectedItem case where it exists
-            if (LocalDictionaries[value.GetType()].Descriptions.TryGetValue(value, out var value1))
+            if (description is not null)
             {
-                return getValue(value1);
+                return GetValue(description, parameter);
             }
 
-            // Have to handle 0 case, else an issue
-            if ((int)value == 0)
+            // Have to handle 0 case, else an issue: enum value 0 may legitimately have no description.
+            if (System.Convert.ToInt64(value, CultureInfo.InvariantCulture) == 0)
             {
                 return DependencyProperty.UnsetValue;
             }
 
-            // Error condition
-            throw new InvalidEnumArgumentException();
+            // Неизвестное (не определённое в enum) значение — показываем его как есть, не роняя UI.
+            return value.ToString();
         }
 
-        public object? ConvertBack(object? value, Type? targetType, object parameter, System.Globalization.CultureInfo culture)
+        public object? ConvertBack(object? value, Type? targetType, object parameter, CultureInfo culture)
         {
-            string? valueAsString = (string?)value;
+            if (value is null)
+            {
+                return null;
+            }
 
-            if (value == null) // (valueAsString == null && targetType != null && targetType.IsEnum && !targetType.IsGenericType)
+            if (targetType is null)
+            {
+                return DependencyProperty.UnsetValue;
+            }
+
+            if (targetType.IsGenericType)
+            {
+                targetType = Nullable.GetUnderlyingType(targetType);
+            }
+
+            if (targetType is null || targetType.IsEnum == false)
+            {
+                return DependencyProperty.UnsetValue;
+            }
+
+            Dictionaries dictionaries = LocalDictionaries.GetOrAdd(targetType, CreateDictionaries);
+
+            string valueAsString = value as string ?? value.ToString() ?? string.Empty;
+
+            return dictionaries.IntValues.TryGetValue(valueAsString, out object? enumValue)
+                ? enumValue
+                : DependencyProperty.UnsetValue;
+        }
+
+        private static object? GetValue(object value, object? parameter)
+        {
+            if (parameter is null)
             {
                 return value;
             }
 
-            if (targetType != null)
+            try
             {
-                if (targetType.IsGenericType)
-                {
-                    targetType = Nullable.GetUnderlyingType(targetType);
-                }
+                string format = parameter.ToString() ?? string.Empty;
 
-                if (!LocalDictionaries.ContainsKey(targetType!))
-                {
-                    this.CreateDictionaries(targetType!);
-                }
-
-                valueAsString ??= string.Empty;
-
-                if (LocalDictionaries[targetType!].IntValues.TryGetValue(valueAsString, out var enumInt) && targetType != null)
-                {
-                    return Enum.ToObject(targetType, enumInt);
-                }
-
+                return string.Format(CultureInfo.InvariantCulture, format, value);
+            }
+            catch (FormatException)
+            {
                 return DependencyProperty.UnsetValue;
             }
-
-            return DependencyProperty.UnsetValue;
         }
 
-        private void CreateDictionaries(Type e)
+        private static Dictionaries CreateDictionaries(Type enumType)
         {
-            var dictionaries = new Dictionaries();
+            Dictionaries dictionaries = new();
 
-            foreach (var value in Enum.GetValues(e))
+            foreach (object value in Enum.GetValues(enumType))
             {
-                if (value != null)
-                {
-                    string valueAsString = value.ToString() ?? "<?>";
+                string valueAsString = value.ToString() ?? "<?>";
+                FieldInfo? fieldInfo = enumType.GetField(valueAsString);
 
-                    FieldInfo? info = value.GetType().GetField(valueAsString);
+                string description = fieldInfo?.GetCustomAttribute<DescriptionAttribute>()?.Description ?? valueAsString;
 
-                    if (info != null)
-                    {
-                        var valueDescription = (DescriptionAttribute[])info.GetCustomAttributes(typeof(DescriptionAttribute), false);
+                dictionaries.Descriptions[value] = description;
 
-                        if (valueDescription != null && valueDescription.Length == 1)
-                        {
-                            dictionaries.Descriptions.Add(value, valueDescription[0].Description);
-                            dictionaries.IntValues.Add(valueDescription[0].Description, value);
-                        }
-                        else
-                        {
-                            var label = (DescriptionAttribute[])info.GetCustomAttributes(typeof(DescriptionAttribute), false);
-
-                            if (label != null && label.Length > 0)
-                            {
-                                string lbl = label[0].Description ?? valueAsString;
-
-                                dictionaries.Descriptions.Add(value, lbl);
-                                dictionaries.IntValues.Add(lbl, value);
-                            }
-                            else
-                            {
-                                // Use the value for display if not concrete result
-                                dictionaries.Descriptions.Add(value, valueAsString);
-                                dictionaries.IntValues.Add(valueAsString, value);
-                            }
-                        }
-                    }
-                }
+                // Одинаковые описания у разных значений не должны приводить к исключению.
+                dictionaries.IntValues.TryAdd(description, value);
             }
 
-            dictionaries.ItemsSource = dictionaries.Descriptions.Select(i => i.Value);
-            LocalDictionaries.Add(e, dictionaries);
+            dictionaries.ItemsSource = dictionaries.Descriptions.Values;
+
+            return dictionaries;
         }
 
         public override object ProvideValue(IServiceProvider serviceProvider)

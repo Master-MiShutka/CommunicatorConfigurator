@@ -41,6 +41,12 @@ public partial class TranslationSource : CommunityToolkit.Mvvm.ComponentModel.Ob
     public static (string baseName, string stringName) SplitName(string name)
     {
         int idx = name.LastIndexOf('.');
+
+        if (idx <= 0 || idx == name.Length - 1)
+        {
+            return (string.Empty, name);
+        }
+
         return (name[..idx], name[(idx + 1)..]);
     }
 }

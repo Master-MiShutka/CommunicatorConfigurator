@@ -95,6 +95,11 @@ public static class TableHelper
     /// <returns>The table.</returns>
     public static IList<IList<string>>? ParseTable(this string text, char separator)
     {
+        if (string.IsNullOrEmpty(text))
+        {
+            return null;
+        }
+
         var table = new List<IList<string>>();
 
         using (var reader = new StringReader(text))
@@ -105,14 +110,9 @@ public static class TableHelper
             }
         }
 
-        if (table.Count == 0)
-        {
-            return null;
-        }
-
-        var headerColumns = table.First();
-
-        return table.Any(columns => columns?.Count != headerColumns?.Count) ? null : table;
+        // Строки могут иметь разное число колонок (например, заголовок и данные);
+        // решение о том, что делать с короткими строками, принимает вызывающий код.
+        return table.Count == 0 ? null : table;
     }
 
     private static List<string> ReadTableLine(TextReader reader, char separator)

@@ -1,3 +1,5 @@
+using System.IO;
+using System.Linq;
 using System.Windows;
 using Microsoft.Extensions.Logging;
 
@@ -20,16 +22,12 @@ namespace TMP.Work.CommunicatorPSDTU.UI.Wpf
 
         private MainViewModel? mainViewModel;
 
-        private static readonly TextFileLoggerProvider LoggerProvider = new("CommunicatorPSDTU_journal.log") { MinLevel = LogLevel.Trace };
+        private static TextFileLoggerProvider? loggerProvider;
 
-        static App()
-        {
-            logger = LoggerProvider.CreateLogger(LOGGER_NAME);
-
-            // AppDomain.CurrentDomain.FirstChanceException += CurrentDomain_FirstChanceException;
-
+        // Debug-логгер создаётся в OnStartup: для /debug нужен отдельный
+        // файл, который перезаписывается при каждом запуске.
+        static App() =>
             AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
-        }
 
         public App()
         {
@@ -80,48 +78,66 @@ namespace TMP.Work.CommunicatorPSDTU.UI.Wpf
 
             logger?.LogError(e.Exception, message);
 
+            // Не оставляем пользователя один на один с «молчащим» приложением: показываем
+            // сообщение, но не даём необработанному исключению завершить процесс.
+            try
+            {
+                System.Windows.MessageBox.Show(
+                    $"{Common.Resources.Strings.ERROR_OCCURED}{Environment.NewLine}{Environment.NewLine}{e.Exception.Message}",
+                    "Communicator",
+                    System.Windows.MessageBoxButton.OK,
+                    System.Windows.MessageBoxImage.Error);
+            }
+            catch
+            {
+                // Если показать сообщение не удалось, хотя бы запись в журнале уже сделана.
+            }
+
             e.Handled = true;
         }
 
         protected override void OnStartup(StartupEventArgs e)
         {
-            LogLevel logLevel = LogLevel.Warning;
+            bool isSlashDebug = e.Args.Any(i => i.Equals("/debug", StringComparison.OrdinalIgnoreCase));
+            bool isDebug = isSlashDebug || e.Args.Any(i => i.Contains("--debug", StringComparison.OrdinalIgnoreCase));
+            bool isTrace = e.Args.Any(i => i.Contains("--trace", StringComparison.OrdinalIgnoreCase));
 
-            if (e.Args.Length > 0)
+            LogLevel logLevel = isSlashDebug || isTrace
+                ? LogLevel.Trace
+                : isDebug
+                    ? LogLevel.Debug
+                    : LogLevel.Warning;
+
+            string logFileName;
+
+            PrepareLogs(isDebug);
+
+            if (isDebug)
             {
-                bool isDebug = e.Args.Any(i => i.Contains("--debug"));
-
-                if (isDebug)
-                {
-                    logLevel = LogLevel.Debug;
-                }
-                else
-                {
-                    bool isTrace = e.Args.Any(i => i.Contains("--trace"));
-                    if (isTrace)
-                    {
-                        logLevel = LogLevel.Trace;
-                    }
-                    else
-                    {
-                        logLevel = LogLevel.Warning;
-                    }
-                }
+                logFileName = "CommunicatorPSDTU_debug.log";
+            }
+            else
+            {
+                logFileName = "CommunicatorPSDTU_journal.log";
             }
 
-            LoggerProvider.MinLevel = logLevel;
+            loggerProvider = new TextFileLoggerProvider(logFileName) { MinLevel = logLevel };
 
             this.loggerFactory = LoggerFactory.Create(builder =>
             {
                 builder.SetMinimumLevel(LogLevel.Trace);
-                builder.AddProvider(LoggerProvider);
+                builder.AddProvider(loggerProvider);
             });
 
             logger = this.loggerFactory.CreateLogger(LOGGER_NAME);
 
             logger.LogTrace("App OnStartup");
-
             logger.LogTrace("Log level: {Level}", logLevel);
+
+            if (isDebug)
+            {
+                logger.LogInformation("Detailed debug logging enabled. File: {File}", logFileName);
+            }
 
             base.OnStartup(e);
 
@@ -132,7 +148,54 @@ namespace TMP.Work.CommunicatorPSDTU.UI.Wpf
                 DataContext = this.mainViewModel,
             };
 
-            mainWindow.ShowDialog();
+            mainWindow.Show();
+        }
+
+        private static void PrepareLogs(bool isDebug)
+        {
+            try
+            {
+                string directory = System.IO.Directory.GetCurrentDirectory();
+
+                if (isDebug)
+                {
+                    foreach (string file in System.IO.Directory.GetFiles(directory, "CommunicatorPSDTU_debug*.log"))
+                    {
+                        System.IO.File.Delete(file);
+                    }
+                }
+
+                // Новый файл создаст логгер, поэтому оставляем два старых:
+                // всего после запуска будет не больше трёх журналов.
+                CleanupOldLogs(directory, keep: 2);
+            }
+            catch
+            {
+                // Не мешаем запуску, если старый файл занят или удалить его нельзя.
+            }
+        }
+
+        private static void CleanupOldLogs(string directory, int keep)
+        {
+            try
+            {
+                FileInfo[] logs =
+                [
+                    .. System.IO.Directory
+                        .GetFiles(directory, "CommunicatorPSDTU_*.log")
+                        .Select(path => new FileInfo(path))
+                        .OrderByDescending(file => file.LastWriteTimeUtc),
+                ];
+
+                foreach (FileInfo file in logs.Skip(keep))
+                {
+                    file.Delete();
+                }
+            }
+            catch
+            {
+                // Очистка логов не должна препятствовать работе приложения.
+            }
         }
 
         protected override void OnExit(ExitEventArgs e)
@@ -143,9 +206,7 @@ namespace TMP.Work.CommunicatorPSDTU.UI.Wpf
             {
                 try
                 {
-                    string json = System.Text.Json.JsonSerializer.Serialize<AppSettings>(this.mainViewModel.Settings, DefaultJsonSerializerOptions);
-
-                    System.IO.File.WriteAllText(AppSettings.FileName, json, System.Text.Encoding.UTF8);
+                    AppSettingsStore.Save(this.mainViewModel.Settings);
                 }
                 catch (Exception ex)
                 {
@@ -153,20 +214,21 @@ namespace TMP.Work.CommunicatorPSDTU.UI.Wpf
                 }
             }
 
+            this.Dispose();
+
             base.OnExit(e);
         }
 
-        private static readonly System.Text.Json.JsonSerializerOptions DefaultJsonSerializerOptions = new()
-        {
-            WriteIndented = true,
-            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault | System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
-        };
-
         public void Dispose()
         {
-            LoggerProvider?.Dispose();
-
             this.mainViewModel?.Dispose();
+            this.mainViewModel = null;
+
+            this.loggerFactory?.Dispose();
+            this.loggerFactory = null;
+            loggerProvider = null;
+
+            CleanupOldLogs(System.IO.Directory.GetCurrentDirectory(), keep: 3);
 
             GC.SuppressFinalize(this);
         }

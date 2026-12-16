@@ -12,11 +12,6 @@ using PropertyChanged.SourceGenerator;
 /// </summary>
 public partial class SignalIndicator : UserControl
 {
-    private const float GoodSignalThreshold = 0.8f;
-    private const float PoorSignalThreshold = 0.5f;
-    private const float WeakSignalThreshold = 0.2f;
-    private const float NoSignalThreshold = 0.0f;
-
     private bool isBuilded;
 
     public SignalIndicator()
@@ -174,6 +169,11 @@ public partial class SignalIndicator : UserControl
         if (this.ActualWidth == 0d || this.ActualHeight == 0d)
         {
             this.InvalidateMeasure();
+            return;
+        }
+
+        if (this.NumberOfBars == 0)
+        {
             return;
         }
 

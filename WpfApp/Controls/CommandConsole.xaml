@@ -1,0 +1,189 @@
+<UserControl
+    x:Class="TMP.Work.CommunicatorPSDTU.UI.Wpf.Controls.CommandConsole"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="clr-namespace:TMP.Work.CommunicatorPSDTU.UI.Wpf.Controls"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xml:lang="en-US"
+    mc:Ignorable="d">
+    <UserControl.Resources>
+        <Style x:Key="DiagnosticCardStyle" TargetType="Border">
+            <Setter Property="Width" Value="430" />
+            <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="10" />
+            <Setter Property="Margin" Value="0,0,10,10" />
+            <Setter Property="ClipToBounds" Value="True" />
+        </Style>
+
+        <Style x:Key="DiagnosticCardTitleStyle" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+        </Style>
+
+        <Style x:Key="DiagnosticSectionTitleStyle" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
+            <Setter Property="Margin" Value="0,8,0,2" />
+        </Style>
+
+        <Style x:Key="DiagnosticRowStyle" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="Padding" Value="0,4" />
+        </Style>
+
+        <Style x:Key="MetricInfoIconStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe UI Emoji" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlDarkBrushKey}}" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="4,2,0,0" />
+            <Setter Property="Cursor" Value="Help" />
+            <Setter Property="ToolTipService.InitialShowDelay" Value="250" />
+            <Setter Property="ToolTipService.ShowDuration" Value="60000" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <DataTemplate x:Key="DiagnosticRowTemplate">
+            <Border Style="{StaticResource DiagnosticRowStyle}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="128" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock
+                        Margin="0,0,4,0"
+                        Text="{Binding Name}"
+                        TextWrapping="Wrap" />
+                    <TextBlock
+                        Grid.Column="1"
+                        Style="{StaticResource MetricInfoIconStyle}"
+                        Text="ℹ️"
+                        Visibility="{Binding HasHint, Converter={StaticResource BoolToVisibilityConverter}}">
+                        <TextBlock.ToolTip>
+                            <ToolTip
+                                MaxWidth="400"
+                                Padding="10"
+                                DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                                HasDropShadow="True">
+                                <StackPanel>
+                                    <TextBlock
+                                        Margin="0,0,0,4"
+                                        FontWeight="SemiBold"
+                                        Text="{Binding Name}" />
+                                    <TextBlock Text="{Binding Hint}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ToolTip>
+                        </TextBlock.ToolTip>
+                    </TextBlock>
+                    <TextBlock
+                        Grid.Column="2"
+                        FontWeight="SemiBold"
+                        Foreground="{Binding Status, Converter={StaticResource DiagnosticStatusToBrushConverter}}"
+                        Text="{Binding Value}"
+                        TextAlignment="Right"
+                        TextWrapping="Wrap" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <DataTemplate x:Key="DiagnosticSectionTemplate">
+            <StackPanel>
+                <TextBlock Style="{StaticResource DiagnosticSectionTitleStyle}" Text="{Binding Title}" />
+                <ItemsControl
+                    ItemTemplate="{StaticResource DiagnosticRowTemplate}"
+                    ItemsSource="{Binding Items}" />
+            </StackPanel>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid Margin="5">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,5">
+            <StackPanel
+                DockPanel.Dock="Right"
+                Orientation="Horizontal">
+                <Button
+                    Margin="0,0,6,0"
+                    Padding="10,2"
+                    Command="{Binding SaveDiagnosticsCommand}"
+                    Content="{Binding SaveDiagnosticsHeader}"
+                    ToolTip="{Binding SaveDiagnosticsTooltip}" />
+                <Button
+                    Padding="10,2"
+                    Command="{Binding RestartModemCommand}"
+                    Content="{Binding Diagnostics_restart, Mode=OneWay, Source={StaticResource LocUiStrings}}" />
+            </StackPanel>
+            <TextBlock
+                Margin="0,0,8,0"
+                VerticalAlignment="Center"
+                Text="{Binding DeviceInfoHeader}"
+                TextWrapping="Wrap" />
+        </DockPanel>
+
+        <Border
+            Grid.Row="1"
+            Margin="0,0,0,5"
+            Padding="6"
+            Background="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"
+            CornerRadius="3">
+            <StackPanel>
+                <TextBlock FontWeight="Bold" Text="{Binding TextConnectionStatus, Mode=OneWay}" />
+                <TextBlock Margin="0,3,0,0">
+                    <Run Text="{Binding Diagnostics_mode_level, Mode=OneWay, Source={StaticResource LocUiStrings}}" />
+                    <Run Text=": " />
+                    <Run Text="{Binding DeviceNetMode, Mode=OneWay}" />
+                    <Run Text=" / " />
+                    <Run Text="{Binding DeviceNetLevel, Mode=OneWay}" />
+                </TextBlock>
+            </StackPanel>
+        </Border>
+
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <WrapPanel>
+                <Border Style="{StaticResource DiagnosticCardStyle}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource DiagnosticCardTitleStyle}" Text="Состояние и устройство" />
+                        <ItemsControl
+                            ItemTemplate="{StaticResource DiagnosticSectionTemplate}"
+                            ItemsSource="{Binding DiagnosticLeftSections}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource DiagnosticCardStyle}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource DiagnosticCardTitleStyle}" Text="Счётчики" />
+                        <ItemsControl
+                            ItemTemplate="{StaticResource DiagnosticSectionTemplate}"
+                            ItemsSource="{Binding DiagnosticCenterSections}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource DiagnosticCardStyle}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource DiagnosticCardTitleStyle}" Text="Соединения" />
+                        <ItemsControl
+                            ItemTemplate="{StaticResource DiagnosticSectionTemplate}"
+                            ItemsSource="{Binding DiagnosticRightSections}" />
+                    </StackPanel>
+                </Border>
+            </WrapPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

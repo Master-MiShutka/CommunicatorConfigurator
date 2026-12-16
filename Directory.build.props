@@ -8,8 +8,8 @@
         <Copyright>Copyright © 2017 - $([System.DateTime]::Today.ToString(yyyy)) Trus Mikhail Petrovich</Copyright>
         <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
 
-        <TargetNetCoreFramework>net9.0-windows</TargetNetCoreFramework>
-        <AppsTargetFramework>net9.0-windows</AppsTargetFramework>
+        <TargetNetCoreFramework>net10.0-windows</TargetNetCoreFramework>
+        <AppsTargetFramework>net10.0-windows</AppsTargetFramework>
         <TargetFramework Condition="'$(TargetFramework)'==''">$(AppsTargetFramework)</TargetFramework>
         <WindowsLibraryTargetFramework>$(AppsTargetFramework)</WindowsLibraryTargetFramework>
         <LibraryTargetFramework>netstandard2.1</LibraryTargetFramework>

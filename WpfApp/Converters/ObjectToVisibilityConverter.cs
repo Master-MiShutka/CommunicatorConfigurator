@@ -5,24 +5,30 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
 
-public class ObjectToVisibilityConverter : IValueConverter
+public sealed class ObjectToVisibilityConverter : IValueConverter
 {
     public bool IsNegative { get; set; }
 
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        bool condition = value is bool boolValue ? !boolValue : value == null;
+        bool isHidden = value switch
+        {
+            null => true,
+            bool boolValue => boolValue == false,
+            string stringValue => string.IsNullOrWhiteSpace(stringValue),
+            _ => false,
+        };
 
         if (this.IsNegative)
         {
-            condition = !condition;
+            isHidden = !isHidden;
         }
 
-        return condition ? Visibility.Collapsed : Visibility.Visible;
+        return isHidden ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        throw new NotImplementedException();
+        return Binding.DoNothing;
     }
 }

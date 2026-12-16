@@ -63,11 +63,9 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
             this.timeout = timeout;
         }
 
-        ~ConnectingViewModel() => this.Dispose();
-
         #region Public properties
 
-        public double Remaining => this.Timeout - ((this.stopwatch.ElapsedMilliseconds - this.stopwatchStartMilliseconds) / 1_000d);
+        public double Remaining => Math.Max(0, this.Timeout - ((this.stopwatch.ElapsedMilliseconds - this.stopwatchStartMilliseconds) / 1_000d));
 
         #endregion
 
@@ -76,11 +74,23 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         [RelayCommand(CanExecute = nameof(CanCancel))]
         private void Cancel()
         {
+            if (this.isCancelled)
+            {
+                return;
+            }
+
             this.isCancelled = true;
 
             this.CancelCommandHeader = Resources.UI_strings.IS_CANCELLING_COMMAND_HEADER;
 
-            this.cancellationTokenSource.Cancel();
+            try
+            {
+                this.cancellationTokenSource.Cancel();
+            }
+            catch (ObjectDisposedException e)
+            {
+                this.logger.LogWarning(e, "Cancel: the cancellation token source is already disposed.");
+            }
 
             this.CancelCommand.NotifyCanExecuteChanged();
 
@@ -93,7 +103,12 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
 
         private void ConnectionTimerCallback(object? state)
         {
-            this.ElapsedTime = string.Format(System.Globalization.CultureInfo.CurrentCulture, Resources.Strings.PASSED_N_SECONDS, this.stopwatch.Elapsed.TotalSeconds);
+            double elapsedSeconds = (this.stopwatch.ElapsedMilliseconds - this.stopwatchStartMilliseconds) / 1_000d;
+
+            this.ElapsedTime = string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                Resources.Strings.PASSED_N_SECONDS,
+                elapsedSeconds);
 
             this.OnPropertyChanged(nameof(this.Remaining));
         }
@@ -103,12 +118,28 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         #region Public methods
 
         /// <summary>
-        /// Запуск таймеров
+        /// Запуск таймеров.
         /// </summary>
         public void StartTimers()
         {
+            this.StopTimers();
+
             this.stopwatch.Start();
             this.timer = new System.Threading.Timer(callback: this.ConnectionTimerCallback, null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        }
+
+        /// <summary>
+        /// Остановка таймеров.
+        /// </summary>
+        public void StopTimers()
+        {
+            this.timer?.Dispose();
+            this.timer = null;
+
+            if (this.stopwatch.IsRunning)
+            {
+                this.stopwatch.Stop();
+            }
         }
 
         /// <summary>
@@ -119,6 +150,11 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         {
             this.timeout = timeout;
             this.stopwatchStartMilliseconds = this.stopwatch.ElapsedMilliseconds;
+
+            this.ElapsedTime = string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                Resources.Strings.PASSED_N_SECONDS,
+                0d);
 
             this.OnPropertyChanged(nameof(this.Timeout));
             this.OnPropertyChanged(nameof(this.Remaining));
@@ -131,7 +167,7 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
         {
             this.logger.LogTrace("Dispose");
 
-            this.timer?.Dispose();
+            this.StopTimers();
 
             GC.SuppressFinalize(this);
         }
