@@ -913,6 +913,11 @@ public partial class CommunicatorTcpClient : IDisposable
 
         try
         {
+            if (this.disposed)
+            {
+                return false;
+            }
+
             this.Close();
             this.tcpClient.Dispose();
             this.tcpClient = new TcpClient();
@@ -926,6 +931,14 @@ public partial class CommunicatorTcpClient : IDisposable
             }
 
             return await this.ConnectAsync(ipaddress: null, invokeOnConnect: false).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
         }
         finally
         {

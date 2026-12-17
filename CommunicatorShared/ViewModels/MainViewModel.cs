@@ -520,6 +520,10 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                     dueTime: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs),
                     period: TimeSpan.FromMilliseconds(TextCommandPollIntervalMs));
             }
+            catch (OperationCanceledException)
+            {
+                this.logger.LogTrace("Text command channel probe cancelled.");
+            }
             catch (Exception e)
             {
                 this.logger.LogError(e, "Text command channel probe failed.");
@@ -1507,13 +1511,22 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                 return false;
             }
 
-            this.DeviceConfig = config.DeviceConfig;
-            this.DeviceRs485Config = config.SerialConfig;
+            this.InvokeOnUiThread(() =>
+            {
+                if (ReferenceEquals(this.communicatorTcpClient, client) == false
+                    || this.State != MainViewModelState.Connected)
+                {
+                    return;
+                }
 
-            this.NewDeviceConfig = this.DeviceConfig.CloneConfig();
-            this.NewRs485Config = this.DeviceRs485Config.CloneConfig();
+                this.DeviceConfig = config.DeviceConfig;
+                this.DeviceRs485Config = config.SerialConfig;
 
-            this.SaveDeviceConfigCommand.NotifyCanExecuteChanged();
+                this.NewDeviceConfig = this.DeviceConfig.CloneConfig();
+                this.NewRs485Config = this.DeviceRs485Config.CloneConfig();
+
+                this.SaveDeviceConfigCommand.NotifyCanExecuteChanged();
+            });
 
             return true;
         }
@@ -1563,7 +1576,7 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                 this.DeviceNetworkConfig = networkConfig;
                 this.ReportBackgroundRead(operation, 50d);
 
-                bool levelRead = await this.CheckNetworkModeAndLevelAsync(client).ConfigureAwait(false);
+                bool levelRead = await this.CheckNetworkModeAndLevelAsync(client);
 
                 if (ReferenceEquals(this.communicatorTcpClient, client) == false || levelRead == false)
                 {
@@ -1573,7 +1586,7 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                 this.ReportBackgroundRead(operation, 75d);
 
                 // чтение конфигурации устройства
-                if (await this.ReadDeviceConfigAsync(client).ConfigureAwait(false) == false)
+                if (await this.ReadDeviceConfigAsync(client) == false)
                 {
                     throw new IOException("ReadConfig: no response from the device.");
                 }
@@ -2001,7 +2014,7 @@ namespace TMP.Work.CommunicatorPSDTU.Common.ViewModels
                 if (result)
                 {
                     // чтение конфигурации устройства, чтобы показать фактически сохранённые значения
-                    rereadFailed = await this.ReadDeviceConfigAsync(client).ConfigureAwait(false) == false;
+                    rereadFailed = await this.ReadDeviceConfigAsync(client) == false;
                 }
             }
             catch (Exception e)
